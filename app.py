@@ -49,10 +49,12 @@ if "connected_channels" not in st.session_state:
     st.session_state.connected_channels = {}
 
 
-# Secure OAuth state
-def create_state(channel_key):
+# Secure OAuth state with preserved PKCE verifier
+def create_state(channel_key, code_verifier):
+
     nonce = secrets.token_urlsafe(24)
-    payload = f"{channel_key}.{nonce}"
+
+    payload = f"{channel_key}.{nonce}.{code_verifier}"
 
     signature = hmac.new(
         CLIENT_SECRET.encode(),
@@ -64,13 +66,14 @@ def create_state(channel_key):
 
 
 def verify_state(state):
+
     try:
-        channel_key, nonce, signature = state.split(".", 2)
+        channel_key, nonce, code_verifier, signature = state.split(".", 3)
 
         if channel_key not in CHANNELS:
-            return None
+            return None, None
 
-        payload = f"{channel_key}.{nonce}"
+        payload = f"{channel_key}.{nonce}.{code_verifier}"
 
         expected = hmac.new(
             CLIENT_SECRET.encode(),
@@ -79,21 +82,28 @@ def verify_state(state):
         ).hexdigest()
 
         if hmac.compare_digest(signature, expected):
-            return channel_key
+            return channel_key, code_verifier
 
     except (ValueError, AttributeError):
-        return None
+        pass
 
-    return None
+    return None, None
 
 
 # Start Google connection
 def start_connection(channel_key):
-    state = create_state(channel_key)
+
+    code_verifier = secrets.token_urlsafe(64)
+
+    state = create_state(
+        channel_key,
+        code_verifier
+    )
 
     flow = Flow.from_client_config(
         CLIENT_CONFIG,
-        scopes=SCOPES
+        scopes=SCOPES,
+        code_verifier=code_verifier
     )
 
     flow.redirect_uri = REDIRECT_URI
@@ -117,6 +127,7 @@ oauth_error = params.get("error")
 oauth_error_description = params.get("error_description")
 
 if oauth_error:
+
     st.error(f"Google connection error: {oauth_error}")
 
     if oauth_error_description:
@@ -126,19 +137,23 @@ if oauth_error:
 
 elif code and returned_state:
 
-    channel_key = verify_state(returned_state)
+    channel_key, code_verifier = verify_state(returned_state)
 
-    if not channel_key:
+    if not channel_key or not code_verifier:
+
         st.error(
             "Connection security check failed. "
             "Please start a new connection."
         )
 
     else:
+
         try:
+
             flow = Flow.from_client_config(
                 CLIENT_CONFIG,
-                scopes=SCOPES
+                scopes=SCOPES,
+                code_verifier=code_verifier
             )
 
             flow.redirect_uri = REDIRECT_URI
@@ -176,14 +191,17 @@ elif code and returned_state:
                 st.rerun()
 
             else:
+
                 st.error(
                     "No YouTube channel found in this Google account."
                 )
 
         except HttpError as e:
+
             st.error(f"YouTube API error: {e}")
 
         except Exception as e:
+
             st.error(f"Connection failed: {e}")
 
 
@@ -214,6 +232,7 @@ def show_channel(channel_key):
     )
 
     if data:
+
         info = data["info"]["snippet"]
         stats = data["info"].get("statistics", {})
 
@@ -235,6 +254,7 @@ def show_channel(channel_key):
         )
 
     else:
+
         st.warning("Not connected yet.")
 
 
@@ -244,6 +264,7 @@ def connect_button(channel_key):
     if channel_key not in st.session_state.connected_channels:
 
         try:
+
             url = start_connection(channel_key)
 
             st.link_button(
@@ -253,6 +274,7 @@ def connect_button(channel_key):
             )
 
         except Exception as e:
+
             st.error(f"Could not start connection: {e}")
 
 
@@ -264,10 +286,12 @@ if section == "Dashboard":
     col1, col2 = st.columns(2)
 
     with col1:
+
         st.subheader("💰 RYAN FINANCE")
         show_channel("finance")
 
     with col2:
+
         st.subheader("🧠 RYAN PSYCHOLOGY")
         show_channel("psychology")
 
@@ -275,6 +299,7 @@ if section == "Dashboard":
 elif section == "RYAN FINANCE":
 
     st.header("💰 RYAN FINANCE")
+
     st.info(
         "Topic Finder, Scripts, Visuals, SEO and Thumbnails"
     )
@@ -283,6 +308,7 @@ elif section == "RYAN FINANCE":
 elif section == "RYAN PSYCHOLOGY":
 
     st.header("🧠 RYAN PSYCHOLOGY")
+
     st.info(
         "Psychology Topics, Scripts, Visuals, SEO and Thumbnails"
     )
@@ -291,7 +317,10 @@ elif section == "RYAN PSYCHOLOGY":
 elif section == "Daily Channel Audit":
 
     st.header("Daily Channel Audit")
-    st.info("Channel performance audit will be added next.")
+
+    st.info(
+        "Channel performance audit will be added next."
+    )
 
 
 elif section == "Warnings & Approvals":
@@ -324,11 +353,13 @@ elif section == "Settings & Connections":
     st.header("⚙️ Settings & Connections")
 
     st.subheader("RYAN FINANCE")
+
     connect_button("finance")
     show_channel("finance")
 
     st.divider()
 
     st.subheader("RYAN PSYCHOLOGY")
+
     connect_button("psychology")
     show_channel("psychology")
