@@ -6,6 +6,7 @@ import hashlib
 
 from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 
 st.set_page_config(
     page_title="RYAN CHANNEL MANAGER AI",
@@ -47,8 +48,11 @@ CLIENT_CONFIG = {
 if "connected_channels" not in st.session_state:
     st.session_state.connected_channels = {}
 
+if "oauth_states" not in st.session_state:
+    st.session_state.oauth_states = {}
 
-# Create and verify secure OAuth state
+
+# Secure OAuth state
 def create_state(channel_key):
     nonce = secrets.token_urlsafe(24)
     payload = f"{channel_key}.{nonce}"
@@ -81,7 +85,7 @@ def verify_state(state):
             return channel_key
 
     except Exception:
-        pass
+        return None
 
     return None
 
@@ -92,7 +96,8 @@ def start_connection(channel_key):
 
     flow = Flow.from_client_config(
         CLIENT_CONFIG,
-        scopes=SCOPES
+        scopes=SCOPES,
+        state=state
     )
 
     flow.redirect_uri = REDIRECT_URI
@@ -100,13 +105,15 @@ def start_connection(channel_key):
     auth_url, _ = flow.authorization_url(
         access_type="offline",
         prompt="consent",
-        state=state
+        include_granted_scopes="true"
     )
+
+    st.session_state.oauth_states[state] = channel_key
 
     return auth_url
 
 
-# Handle Google callback
+# Google callback
 params = st.query_params
 
 code = params.get("code")
@@ -117,21 +124,40 @@ oauth_error_description = params.get("error_description")
 if oauth_error:
     st.error(f"Google connection error: {oauth_error}")
 
+    if oauth_error_description:
+        st.warning(
+            f"Google error details: {oauth_error_description}"
+        )
+
+    st.info(
+        "Google ne authorization complete nahi ki. "
+        "Upar di gayi exact error details check karein."
+    )
+
 elif code and returned_state:
 
     channel_key = verify_state(returned_state)
 
-    if not channel_key:
-        st.error("Connection security check failed. Please try again.")
+    saved_channel = st.session_state.oauth_states.get(
+        returned_state
+    )
+
+    if not channel_key or saved_channel != channel_key:
+        st.error(
+            "Connection security check failed. "
+            "Please start a new connection."
+        )
 
     else:
         try:
             flow = Flow.from_client_config(
                 CLIENT_CONFIG,
-                scopes=SCOPES
+                scopes=SCOPES,
+                state=returned_state
             )
 
             flow.redirect_uri = REDIRECT_URI
+
             flow.fetch_token(code=code)
 
             credentials = flow.credentials
@@ -156,20 +182,29 @@ elif code and returned_state:
                     "info": channel_info
                 }
 
+                st.session_state.oauth_states.pop(
+                    returned_state,
+                    None
+                )
+
+                st.query_params.clear()
+
                 st.success(
                     f"{CHANNELS[channel_key]} connected successfully!"
                 )
+
+                st.rerun()
 
             else:
                 st.error(
                     "No YouTube channel found in this Google account."
                 )
 
+        except HttpError as e:
+            st.error(f"YouTube API error: {e}")
+
         except Exception as e:
             st.error(f"Connection failed: {e}")
-
-        st.query_params.clear()
-        st.rerun()
 
 
 # Sidebar
@@ -194,7 +229,9 @@ section = st.sidebar.radio(
 # Display channel information
 def show_channel(channel_key):
 
-    data = st.session_state.connected_channels.get(channel_key)
+    data = st.session_state.connected_channels.get(
+        channel_key
+    )
 
     if data:
         info = data["info"]["snippet"]
@@ -202,12 +239,20 @@ def show_channel(channel_key):
 
         st.success("Connected")
 
-        st.write("Channel:", info.get("title", "Unknown"))
+        st.write(
+            "Channel:",
+            info.get("title", "Unknown")
+        )
+
         st.write(
             "Subscribers:",
             stats.get("subscriberCount", "Hidden")
         )
-        st.write("Total views:", stats.get("viewCount", "0"))
+
+        st.write(
+            "Total views:",
+            stats.get("viewCount", "0")
+        )
 
     else:
         st.warning("Not connected yet.")
@@ -218,21 +263,17 @@ def connect_button(channel_key):
 
     if channel_key not in st.session_state.connected_channels:
 
-        if st.button(
-            f"Connect {CHANNELS[channel_key]}",
-            key=f"connect_{channel_key}"
-        ):
+        try:
+            url = start_connection(channel_key)
 
-            try:
-                url = start_connection(channel_key)
+            st.link_button(
+                f"Continue with Google — {CHANNELS[channel_key]}",
+                url,
+                use_container_width=True
+            )
 
-                st.link_button(
-                    "Continue with Google",
-                    url
-                )
-
-            except Exception as e:
-                st.error(f"Could not start connection: {e}")
+        except Exception as e:
+            st.error(f"Could not start connection: {e}")
 
 
 # Dashboard
@@ -254,13 +295,17 @@ if section == "Dashboard":
 elif section == "RYAN FINANCE":
 
     st.header("💰 RYAN FINANCE")
-    st.info("Topic Finder, Scripts, Visuals, SEO and Thumbnails")
+    st.info(
+        "Topic Finder, Scripts, Visuals, SEO and Thumbnails"
+    )
 
 
 elif section == "RYAN PSYCHOLOGY":
 
     st.header("🧠 RYAN PSYCHOLOGY")
-    st.info("Psychology Topics, Scripts, Visuals, SEO and Thumbnails")
+    st.info(
+        "Psychology Topics, Scripts, Visuals, SEO and Thumbnails"
+    )
 
 
 elif section == "Daily Channel Audit":
@@ -272,8 +317,10 @@ elif section == "Daily Channel Audit":
 elif section == "Warnings & Approvals":
 
     st.header("⚠️ Warnings & Approvals")
+
     st.warning(
-        "No YouTube changes will be made without your explicit approval."
+        "No YouTube changes will be made without your "
+        "explicit approval."
     )
 
 
