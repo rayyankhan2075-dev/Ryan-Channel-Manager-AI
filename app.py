@@ -112,6 +112,7 @@ params = st.query_params
 code = params.get("code")
 returned_state = params.get("state")
 oauth_error = params.get("error")
+oauth_error_description = params.get("error_description")
 
 if oauth_error:
     st.error(f"Google connection error: {oauth_error}")
