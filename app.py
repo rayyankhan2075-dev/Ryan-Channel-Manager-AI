@@ -48,9 +48,6 @@ CLIENT_CONFIG = {
 if "connected_channels" not in st.session_state:
     st.session_state.connected_channels = {}
 
-if "oauth_states" not in st.session_state:
-    st.session_state.oauth_states = {}
-
 
 # Secure OAuth state
 def create_state(channel_key):
@@ -84,7 +81,7 @@ def verify_state(state):
         if hmac.compare_digest(signature, expected):
             return channel_key
 
-    except Exception:
+    except (ValueError, AttributeError):
         return None
 
     return None
@@ -96,8 +93,7 @@ def start_connection(channel_key):
 
     flow = Flow.from_client_config(
         CLIENT_CONFIG,
-        scopes=SCOPES,
-        state=state
+        scopes=SCOPES
     )
 
     flow.redirect_uri = REDIRECT_URI
@@ -105,15 +101,14 @@ def start_connection(channel_key):
     auth_url, _ = flow.authorization_url(
         access_type="offline",
         prompt="consent",
-        include_granted_scopes="true"
+        include_granted_scopes="true",
+        state=state
     )
-
-    st.session_state.oauth_states[state] = channel_key
 
     return auth_url
 
 
-# Google callback
+# Google OAuth callback
 params = st.query_params
 
 code = params.get("code")
@@ -129,20 +124,11 @@ if oauth_error:
             f"Google error details: {oauth_error_description}"
         )
 
-    st.info(
-        "Google ne authorization complete nahi ki. "
-        "Upar di gayi exact error details check karein."
-    )
-
 elif code and returned_state:
 
     channel_key = verify_state(returned_state)
 
-    saved_channel = st.session_state.oauth_states.get(
-        returned_state
-    )
-
-    if not channel_key or saved_channel != channel_key:
+    if not channel_key:
         st.error(
             "Connection security check failed. "
             "Please start a new connection."
@@ -152,8 +138,7 @@ elif code and returned_state:
         try:
             flow = Flow.from_client_config(
                 CLIENT_CONFIG,
-                scopes=SCOPES,
-                state=returned_state
+                scopes=SCOPES
             )
 
             flow.redirect_uri = REDIRECT_URI
@@ -181,11 +166,6 @@ elif code and returned_state:
                     "credentials": credentials,
                     "info": channel_info
                 }
-
-                st.session_state.oauth_states.pop(
-                    returned_state,
-                    None
-                )
 
                 st.query_params.clear()
 
