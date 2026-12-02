@@ -772,7 +772,7 @@ def display_thumbnail_manager(channel_key):
         with st.expander("Analytics / Reporting API details"):
             for err in api_errors:
                 st.code(err)
-    if status.get("job_created"):
+      if status.get("job_created"):
         st.info(
             "YouTube has started generating the thumbnail reach report. "
             "It may take time before the first daily report appears. Scan again later."
@@ -788,7 +788,7 @@ def display_thumbnail_manager(channel_key):
             f"Downloaded: {status.get('reports_downloaded', 0)}"
         )
 
-          flagged = []
+    flagged = []
     for video in videos:
         review = video.get("review")
 
@@ -800,6 +800,8 @@ def display_thumbnail_manager(channel_key):
                 review is not None
                 and any("crowded" in s.lower() for s in review.get("suggestions", []))
             )
+        ):
+            flagged.append(video)
         ):
             flagged.append(video)
 
