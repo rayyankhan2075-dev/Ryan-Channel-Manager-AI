@@ -361,11 +361,15 @@ def run_channel_audit(channel_key):
 
 def run_video_analysis(channel_key):
     yt, data = get_youtube_service(channel_key)
+
     if not yt or not data:
         raise RuntimeError("Channel is not connected.")
-videos = get_latest_videos(yt, data, 50)
-if not videos:
+
+    videos = get_latest_videos(yt, data)
+
+    if not videos:
         raise RuntimeError("No public videos found for analysis.")
+
     avg = sum(v["views"] for v in videos) / len(videos)
     for video in videos:
         ratio = video["views"] / avg if avg else 0
