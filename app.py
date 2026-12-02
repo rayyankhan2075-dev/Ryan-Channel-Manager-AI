@@ -843,6 +843,11 @@ def display_thumbnail_manager(channel_key):
             st.markdown(f'**Main visual:** {idea["subject"]}')
             st.markdown(f'**RYAN character:** {idea["character"]}')
             st.markdown(f'**Suggested thumbnail text:** `{idea["short_text"]}`')
+                        st.markdown("**Text detected in current thumbnail:**")
+            if idea.get("extracted_text"):
+                st.write(idea["extracted_text"])
+            else:
+                st.caption("No readable text detected by OCR.")
             st.markdown(f'**Layout:** {idea["layout"]}')
             st.markdown(f'**Brand style:** {idea["palette"]}')
             st.caption("Advice only. This app does not generate or change any YouTube thumbnail.")
