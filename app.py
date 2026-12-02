@@ -794,7 +794,52 @@ elif section == "Video Performance Analysis":
         if result:
             st.divider()
             display_video_analysis(result)
+def display_thumbnail_manager(channel_key):
+    st.header("🖼️ Thumbnail Manager")
 
+    if not load_channel(channel_key):
+        st.error(f"{CHANNELS[channel_key]} is not connected.")
+        return
+
+    videos = st.session_state.thumbnail_videos.get(channel_key, [])
+
+    if not videos:
+        if st.button(f"SCAN LATEST 50 — {CHANNELS[channel_key]}", key=f"scan_{channel_key}"):
+            try:
+                with st.spinner("Scanning thumbnails..."):
+                    scan_channel_thumbnails(channel_key)
+                st.success("Scan completed.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Scan failed: {exc}")
+        return
+
+    flagged = []
+
+    for video in videos:
+        review = video.get("review")
+        if review is None or review.get("score", 100) < 80:
+            flagged.append(video)
+
+    if not flagged:
+        st.success("No problematic thumbnails detected.")
+        return
+
+    st.warning(f"{len(flagged)} thumbnails need review.")
+
+    for video in flagged:
+        review = video.get("review")
+        with st.expander(video.get("title", "Untitled video")):
+            st.write(f'Views: {video.get("views", 0):,}')
+            if video.get("thumbnail_url"):
+                st.image(video["thumbnail_url"], use_container_width=True)
+
+            if review:
+                st.metric("Technical score", f'{review["score"]}/100')
+                for suggestion in review.get("suggestions", []):
+                    st.write(f"• {suggestion}")
+            else:
+                st.warning("Thumbnail could not be analyzed.")
 elif section == "Warnings & Approvals":
     st.header("⚠️ Warnings & Approvals")
     st.warning("No YouTube changes will be made without your explicit approval.")
