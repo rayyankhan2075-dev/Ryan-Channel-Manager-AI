@@ -520,6 +520,42 @@ def display_thumbnail_manager(channel_key):
         })
 
     st.session_state.thumbnail_videos[channel_key] = results
+    def scan_channel_thumbnails(channel_key):
+    yt, data = get_youtube_service(channel_key)
+
+    if not yt or not data:
+        raise RuntimeError("Channel is not connected.")
+
+    videos = get_latest_videos(yt, data, 50)
+    results = []
+
+    for video in videos:
+        snippet = video.get("snippet", {})
+        statistics = video.get("statistics", {})
+        thumbnail_url = fetch_thumbnail(video)
+        review = None
+
+        if thumbnail_url:
+            try:
+                import requests
+                from io import BytesIO
+
+                response = requests.get(thumbnail_url, timeout=15)
+                response.raise_for_status()
+                image = Image.open(BytesIO(response.content))
+                review = analyze_thumbnail_image(image)
+            except Exception:
+                review = None
+
+        results.append({
+            "video_id": video.get("id"),
+            "title": snippet.get("title", "Untitled video"),
+            "views": int(statistics.get("viewCount", 0) or 0),
+            "thumbnail_url": thumbnail_url,
+            "review": review,
+        })
+
+    st.session_state.thumbnail_videos[channel_key] = results
 def make_thumbnail_idea(channel_key, title, review):
     low = title.lower()
     words = [
