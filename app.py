@@ -288,6 +288,7 @@ def save_daily_audit(channel_key, audit):
 
 
 def run_channel_audit(channel_key):
+        def scan_channel_thumbnails(channel_key):
     yt, data = get_youtube_service(channel_key)
     if not yt or not data:
         raise RuntimeError("Channel is not connected.")
