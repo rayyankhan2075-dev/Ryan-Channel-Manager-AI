@@ -344,6 +344,20 @@ def run_video_analysis(channel_key):
 # ==================================================
 # THUMBNAIL IMAGE CHECKS / WRITTEN REDESIGN IDEAS
 # ==================================================
+def show_channel(channel_key):
+    try:
+        data = load_channel(channel_key)
+        if data:
+            info = data["info"]["snippet"]
+            stats = data["info"].get("statistics", {})
+            st.success("Connected — Saved Permanently")
+            st.write("Channel:", info.get("title", "Unknown"))
+            st.write("Subscribers:", stats.get("subscriberCount", "Hidden"))
+            st.write("Total views:", stats.get("viewCount", "0"))
+        else:
+            st.warning("Not connected yet.")
+    except Exception as exc:
+        st.error(f"Could not load channel: {exc}")
 def analyze_thumbnail_image(image):
     image = image.convert("RGB")
     width, height = image.size
