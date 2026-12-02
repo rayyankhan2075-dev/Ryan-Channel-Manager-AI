@@ -178,7 +178,6 @@ def load_channel(channel_key):
         token_uri="https://oauth2.googleapis.com/token",
         client_id=CLIENT_ID,
         client_secret=CLIENT_SECRET,
-        scopes=SCOPES,
     )
     credentials.refresh(Request())
     youtube = build("youtube", "v3", credentials=credentials)
