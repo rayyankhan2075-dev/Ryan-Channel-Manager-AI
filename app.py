@@ -36,6 +36,9 @@ CHANNELS = {
 }
 
 try:
+
+
+  
 CLIENT_ID = st.secrets["google"]["client_id"]
 CLIENT_SECRET = st.secrets["google"]["client_secret"]
 SUPABASE_URL = st.secrets["supabase"]["url"]
