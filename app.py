@@ -36,117 +36,118 @@ CHANNELS = {
 }
 
 try:
-    CLIENT_ID = st.secrets["google"]["client_id"]
-    CLIENT_SECRET = st.secrets["google"]["client_secret"]
-    SUPABASE_URL = st.secrets["supabase"]["url"]
-    SUPABASE_KEY = st.secrets["supabase"]["service_role_key"]
-    supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
-except Exception as exc:
-    st.error("App configuration is incomplete. Check Streamlit Secrets settings.")
-    st.stop()
-
+CLIENT_ID = st.secrets["google"]["client_id"]
+CLIENT_SECRET = st.secrets["google"]["client_secret"]
+SUPABASE_URL = st.secrets["supabase"]["url"]
+SUPABASE_KEY = st.secrets["supabase"]["service_role_key"]
+supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+except Exception:
+st.error("App configuration is incomplete. Check Streamlit Secrets settings.")
+st.stop()
 
 CLIENT_CONFIG = {
-    "web": {
-        "client_id": CLIENT_ID,
-        "client_secret": CLIENT_SECRET,
-        "auth_uri": "https://accounts.google.com/o/oauth2/auth",
-        "token_uri": "https://oauth2.googleapis.com/token",
-        "redirect_uris": [REDIRECT_URI],
-    }
+"web": {
+"client_id": CLIENT_ID,
+"client_secret": CLIENT_SECRET,
+"auth_uri": "https://accounts.google.com/o/oauth2/auth",
+"token_uri": "https://oauth2.googleapis.com/token",
+"redirect_uris": [REDIRECT_URI],
+}
 }
 
-
-# Initialize each session key exactly once.
 for key, default in {
-    "connected_channels": {},
-    "audit_results": {},
-    "video_analysis_results": {},
-    "thumbnail_videos": {},
-    "thumbnail_drafts": {},
+"connected_channels": {},
+"audit_results": {},
+"video_analysis_results": {},
+"thumbnail_videos": {},
+"thumbnail_drafts": {},
 }.items():
-    if key not in st.session_state:
-        st.session_state[key] = default
-
+if key not in st.session_state:
+st.session_state[key] = default
 
 
 # --------------------------------------------------
 # GOOGLE OAUTH AND SAVED CONNECTIONS
 # --------------------------------------------------
-
 def create_state(channel_key):
-    nonce = secrets.token_urlsafe(24)
-    payload = f"{channel_key}.{nonce}"
-    signature = hmac.new(
-        CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
-    ).hexdigest()
-    return f"{payload}.{signature}"
+nonce = secrets.token_urlsafe(24)
+payload = f"{channel_key}.{nonce}"
+signature = hmac.new(
+CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
+).hexdigest()
+return f"{payload}.{signature}"
 
 
 def derive_code_verifier(channel_key, nonce):
-    payload = f"pkce:{channel_key}.{nonce}"
-    
-    return hmac.new(
-        CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
-    ).hexdigest()
+payload = f"pkce:{channel_key}.{nonce}"
+return hmac.new(
+CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
+).hexdigest()
 
 
 def verify_state(state):
-    try:
-        channel_key, nonce, signature = state.split(".", 2)
-        if channel_key not in CHANNELS:
-            return None, None
+try:
+channel_key, nonce, signature = state.split(".", 2)
+if channel_key not in CHANNELS:
+return None, None
+payload = f"{channel_key}.{nonce}"
+expected = hmac.new(
+CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
+).hexdigest()
+if not hmac.compare_digest(signature, expected):
+return None, None
+return channel_key, derive_code_verifier(channel_key, nonce)
+except (ValueError, AttributeError):
+return None, None
 
-        payload = f"{channel_key}.{nonce}"
-        expected = hmac.new(
-            CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
-        ).hexdigest()
 
-        
 def start_connection(channel_key):
-    state = create_state(channel_key)
-    _, nonce, _ = state.split(".", 2)
-    verifier = derive_code_verifier(channel_key, nonce)
+state = create_state(channel_key)
+_, nonce, _ = state.split(".", 2)
+verifier = derive_code_verifier(channel_key, nonce)
+flow = Flow.from_client_config(
+CLIENT_CONFIG,
+scopes=SCOPES,
+code_verifier=verifier,
+)
+flow.redirect_uri = REDIRECT_URI
+auth_url, _ = flow.authorization_url(
+access_type="offline",
+prompt="consent",
+include_granted_scopes="true",
+state=state,
+)
+return auth_url
 
-    flow = Flow.from_client_config(
-        CLIENT_CONFIG,
-        scopes=SCOPES,
-        code_verifier=verifier
-    )
-    flow.redirect_uri = REDIRECT_URI
 
-    auth_url, _ = flow.authorization_url(
-        access_type="offline",
-        prompt="consent",
-        include_granted_scopes="true",
-        state=state,
-    )
+def save_refresh_token(channel_key, refresh_token):
+existing = (
+supabase.table("youtube_connections")
+.select("refresh_token")
+.eq("channel_key", channel_key)
+.execute()
+)
+if not refresh_token:
+if existing.data:
+refresh_token = existing.data[0]["refresh_token"]
+else:
+raise RuntimeError(
+"Google did not provide a refresh token. Please reconnect."
+)
+supabase.table("youtube_connections").upsert(
+{
+"channel_key": channel_key,
+"channel_name": CHANNELS[channel_key],
+"refresh_token": refresh_token,
+},
+on_conflict="channel_key",
+).execute()
+return refresh_token
 
-    return auth_url
-        .execute()
-    )
 
-    if not refresh_token:
-        if existing.data:
-            refresh_token = existing.data[0]["refresh_token"]
-        else:
-            raise RuntimeError(
-                "Google did not provide a refresh token. Please reconnect."
-            )
-
-    supabase.table("youtube_connections").upsert(
-        {
-            "channel_key": channel_key,
-            "channel_name": CHANNELS[channel_key],
-            "refresh_token": refresh_token,
-        },
-        on_conflict="channel_key",
-    ).execute()
-
-    return refresh_token
+def load_channel(channel_key):
 if channel_key in st.session_state.connected_channels:
 return st.session_state.connected_channels[channel_key]
-
 response = (
 supabase.table("youtube_connections")
 .select("refresh_token")
@@ -155,7 +156,6 @@ supabase.table("youtube_connections")
 )
 if not response.data:
 return None
-
 credentials = Credentials(
 token=None,
 refresh_token=response.data[0]["refresh_token"],
@@ -171,7 +171,6 @@ part="snippet,statistics,contentDetails", mine=True
 ).execute()
 if not result.get("items"):
 return None
-
 data = {"credentials": credentials, "info": result["items"][0]}
 st.session_state.connected_channels[channel_key] = data
 return data
@@ -205,7 +204,9 @@ st.error("Connection security check failed. Please start again.")
 else:
 try:
 flow = Flow.from_client_config(
-CLIENT_CONFIG, scopes=SCOPES, code_verifier=code_verifier
+CLIENT_CONFIG,
+scopes=SCOPES,
+code_verifier=code_verifier,
 )
 flow.redirect_uri = REDIRECT_URI
 flow.fetch_token(code=code_param)
@@ -251,7 +252,6 @@ channel_data["info"]
 )
 if not uploads_playlist:
 return []
-
 playlist_result = youtube.playlistItems().list(
 part="snippet",
 playlistId=uploads_playlist,
@@ -268,7 +268,6 @@ if video_id:
 video_ids.append(video_id)
 if not video_ids:
 return []
-
 result = youtube.videos().list(
 part="snippet,statistics", id=",".join(video_ids)
 ).execute()
@@ -336,15 +335,11 @@ channel = result["items"][0]
 stats = channel.get("statistics", {})
 today = date.today().isoformat()
 audit = {
-"channel_name": channel.get("snippet", {}).get(
-"title", CHANNELS[channel_key]
-),
+"channel_name": channel.get("snippet", {}).get("title", CHANNELS[channel_key]),
 "subscribers": int(stats.get("subscriberCount", 0)),
 "total_views": int(stats.get("viewCount", 0)),
 "video_count": int(stats.get("videoCount", 0)),
-"recent_videos": get_latest_videos(
-youtube, {"info": channel}, limit=5
-),
+"recent_videos": get_latest_videos(youtube, {"info": channel}, limit=5),
 "previous": get_previous_audit(channel_key, today),
 "audit_date": today,
 }
@@ -362,12 +357,9 @@ raise RuntimeError("Channel is not connected.")
 videos = get_latest_videos(youtube, channel_data, limit=50)
 if not videos:
 raise RuntimeError("No public videos found for analysis.")
-
 average_views = sum(v["views"] for v in videos) / len(videos)
 by_views = sorted(videos, key=lambda v: v["views"], reverse=True)
-by_engagement = sorted(
-videos, key=lambda v: v["engagement"], reverse=True
-)
+by_engagement = sorted(videos, key=lambda v: v["engagement"], reverse=True)
 for video in videos:
 ratio = video["views"] / average_views if average_views else 0
 if ratio >= 1.25:
@@ -375,13 +367,10 @@ video["performance"] = "Above channel average"
 video["recommendation"] = "Study this video's topic, title and format."
 elif ratio <= 0.50:
 video["performance"] = "Below channel average"
-video["recommendation"] = (
-"Review topic demand, title clarity and thumbnail relevance."
-)
+video["recommendation"] = "Review topic demand, title clarity and thumbnail relevance."
 else:
 video["performance"] = "Near channel average"
 video["recommendation"] = "Monitor performance and compare similar videos."
-
 return {
 "channel_name": CHANNELS[channel_key],
 "videos": videos,
@@ -405,7 +394,6 @@ contrast = ImageStat.Stat(gray).stddev[0]
 edge_image = gray.filter(ImageFilter.FIND_EDGES)
 sharpness = ImageStat.Stat(edge_image).mean[0]
 saturation = ImageStat.Stat(image.convert("HSV")).mean[1]
-
 score = 100
 suggestions = []
 if width < 1280 or height < 720:
@@ -444,10 +432,8 @@ return {
 
 def load_font(size, bold=True):
 candidates = [
-"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold
-else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-"/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf" if bold
-else "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+"/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
 ]
 for path in candidates:
 try:
@@ -472,54 +458,21 @@ return " ".join(selected)[:42] if selected else "WATCH NOW"
 
 
 def draw_ryan_stickman(draw, x, y, scale=1.0, color=(20, 20, 20)):
-# Draw with integer coordinates so Pillow accepts every point.
 width = max(4, int(7 * scale))
 radius = int(48 * scale)
 cx, cy = int(x), int(y)
-draw.ellipse(
-(cx - radius, cy - radius, cx + radius, cy + radius),
-outline=color,
-width=width,
-)
+draw.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), outline=color, width=width)
 eye_r = max(3, int(5 * scale))
-draw.ellipse(
-(cx - 18, cy - 10, cx - 18 + 2 * eye_r, cy - 10 + 2 * eye_r),
-fill=color,
-)
-draw.ellipse(
-(cx + 12, cy - 10, cx + 12 + 2 * eye_r, cy - 10 + 2 * eye_r),
-fill=color,
-)
-draw.arc(
-(cx - 16, cy + 3, cx + 16, cy + 28),
-start=10,
-end=170,
-fill=color,
-width=max(3, int(4 * scale)),
-)
+draw.ellipse((cx - 18, cy - 10, cx - 18 + 2 * eye_r, cy - 10 + 2 * eye_r), fill=color)
+draw.ellipse((cx + 12, cy - 10, cx + 12 + 2 * eye_r, cy - 10 + 2 * eye_r), fill=color)
+draw.arc((cx - 16, cy + 3, cx + 16, cy + 28), start=10, end=170, fill=color, width=max(3, int(4 * scale)))
 top = cy + radius + int(8 * scale)
 body_end = top + int(125 * scale)
 draw.line((cx, top, cx, body_end), fill=color, width=width)
-draw.line(
-(cx, top + int(25 * scale), cx - int(65 * scale), top + int(95 * scale)),
-fill=color,
-width=width,
-)
-draw.line(
-(cx, top + int(25 * scale), cx + int(65 * scale), top + int(95 * scale)),
-fill=color,
-width=width,
-)
-draw.line(
-(cx, body_end, cx - int(48 * scale), body_end + int(85 * scale)),
-fill=color,
-width=width,
-)
-draw.line(
-(cx, body_end, cx + int(48 * scale), body_end + int(85 * scale)),
-fill=color,
-width=width,
-)
+draw.line((cx, top + int(25 * scale), cx - int(65 * scale), top + int(95 * scale)), fill=color, width=width)
+draw.line((cx, top + int(25 * scale), cx + int(65 * scale), top + int(95 * scale)), fill=color, width=width)
+draw.line((cx, body_end, cx - int(48 * scale), body_end + int(85 * scale)), fill=color, width=width)
+draw.line((cx, body_end, cx + int(48 * scale), body_end + int(85 * scale)), fill=color, width=width)
 
 
 def fit_title_lines(draw, text, font, max_width, max_lines=3):
@@ -543,7 +496,6 @@ return lines or ["WATCH NOW"]
 
 
 def generate_branded_thumbnail(channel_key, title, source_image=None):
-# Local Pillow template; this is not generative-AI image synthesis.
 width, height = 1280, 720
 offwhite = (248, 247, 242)
 canvas = Image.new("RGB", (width, height), offwhite)
@@ -551,42 +503,28 @@ draw = ImageDraw.Draw(canvas)
 red = (145, 20, 30) if channel_key == "finance" else (145, 35, 42)
 black = (18, 18, 18) if channel_key == "finance" else (25, 25, 25)
 brand = "RYAN FINANCE" if channel_key == "finance" else "RYAN PSYCHOLOGY"
-
 draw.rectangle((0, 0, 24, height), fill=red)
 draw.rounded_rectangle((68, 105, 520, 158), radius=12, fill=black)
 draw.text((88, 116), brand, font=load_font(28), fill=offwhite)
-
 title_text = make_short_thumbnail_text(title)
 title_font = load_font(76)
 lines = fit_title_lines(draw, title_text, title_font, 720, max_lines=3)
 y = 235
 for index, line in enumerate(lines):
-draw.text(
-(75, y), line, font=title_font,
-fill=red if index == len(lines) - 1 else black,
-)
+draw.text((75, y), line, font=title_font, fill=red if index == len(lines) - 1 else black)
 y += 100
-
 if source_image is not None:
 try:
 thumb = source_image.convert("RGB")
 thumb.thumbnail((330, 190))
 x0, y0 = 850, 470
-draw.rounded_rectangle(
-(x0 - 8, y0 - 8, x0 + 346, y0 + 206),
-radius=18,
-fill=red,
-)
+draw.rounded_rectangle((x0 - 8, y0 - 8, x0 + 346, y0 + 206), radius=18, fill=red)
 canvas.paste(thumb, (x0, y0))
 except Exception:
 pass
-
 draw_ryan_stickman(draw, 1010, 230, scale=1.0, color=black)
 draw.rounded_rectangle((75, 625, 450, 675), radius=12, fill=red)
-draw.text(
-(96, 635), "WATCH THE EXPLANATION",
-font=load_font(22), fill=(255, 255, 255),
-)
+draw.text((96, 635), "WATCH THE EXPLANATION", font=load_font(22), fill=(255, 255, 255))
 output = BytesIO()
 canvas.save(output, format="JPEG", quality=94, optimize=True)
 output.seek(0)
@@ -622,12 +560,8 @@ youtube, channel_data = get_youtube_service(channel_key)
 if not youtube or not channel_data:
 raise RuntimeError("Channel is not connected.")
 image_bytes.seek(0)
-media = MediaIoBaseUpload(
-image_bytes, mimetype="image/jpeg", resumable=False
-)
-youtube.thumbnails().set(
-videoId=video_id, media_body=media
-).execute()
+media = MediaIoBaseUpload(image_bytes, mimetype="image/jpeg", resumable=False)
+youtube.thumbnails().set(videoId=video_id, media_body=media).execute()
 
 
 # --------------------------------------------------
@@ -685,18 +619,9 @@ previous = audit.get("previous")
 if previous:
 st.caption(f'Compared with previous saved audit: {previous["audit_date"]}')
 col1, col2, col3 = st.columns(3)
-col1.metric(
-"Subscriber Change",
-f'{audit["subscribers"] - int(previous.get("subscribers", 0)):+,}',
-)
-col2.metric(
-"View Change",
-f'{audit["total_views"] - int(previous.get("total_views", 0)):+,}',
-)
-col3.metric(
-"Video Change",
-f'{audit["video_count"] - int(previous.get("video_count", 0)):+,}',
-)
+col1.metric("Subscriber Change", f'{audit["subscribers"] - int(previous.get("subscribers", 0)):+,}')
+col2.metric("View Change", f'{audit["total_views"] - int(previous.get("total_views", 0)):+,}')
+col3.metric("Video Change", f'{audit["video_count"] - int(previous.get("video_count", 0)):+,}')
 else:
 st.info("This is the first saved audit. Future audits will show comparisons.")
 st.markdown("**Recent 5 Videos**")
@@ -712,17 +637,11 @@ st.caption(f'Audit date: {audit["audit_date"]}')
 
 def display_video_analysis(analysis):
 st.subheader(analysis["channel_name"])
-st.caption(
-f'Analysis date: {analysis["analysis_date"]} | '
-f'Videos analyzed: {analysis["video_count_analyzed"]}'
-)
+st.caption(f'Analysis date: {analysis["analysis_date"]} | Videos analyzed: {analysis["video_count_analyzed"]}')
 col1, col2 = st.columns(2)
 col1.metric("Average Views", f'{analysis["average_views"]:,.0f}')
 col2.metric("Videos Analyzed", analysis["video_count_analyzed"])
-st.info(
-"Comparisons use average lifetime views of the latest videos. "
-"They do not measure daily view growth."
-)
+st.info("Comparisons use average lifetime views of the latest videos. They do not measure daily view growth.")
 for heading, key in [
 ("🏆 Top 5 Videos by Views", "top_views"),
 ("❤️ Top 5 by Engagement Rate", "top_engagement"),
@@ -743,38 +662,22 @@ st.caption(f'Published: {video["published"]}')
 
 def display_thumbnail_manager(channel_key):
 st.header("🖼️ Thumbnail Manager")
-st.write(
-"Scan existing YouTube thumbnails, review basic technical signals, "
-"create a branded replacement preview, and update only after approval."
-)
-st.warning(
-"The quality review is rule-based, not a prediction of CTR or a "
-"semantic AI judgement. The built-in generator creates a local "
-"branded template using the video title and RYAN-style stick figure; "
-"it does not create photorealistic AI artwork."
-)
+st.write("Scan existing YouTube thumbnails, review basic technical signals, create a branded replacement preview, and update only after approval.")
+st.warning("The quality review is rule-based, not a prediction of CTR or a semantic AI judgement. The built-in generator creates a local branded template using the video title and RYAN-style stick figure; it does not create photorealistic AI artwork.")
 if not load_channel(channel_key):
 st.error(f"{CHANNELS[channel_key]} is not connected.")
 return
-
-if st.button(
-f"SCAN LATEST 50 — {CHANNELS[channel_key]}",
-key=f"scan_{channel_key}",
-type="primary",
-use_container_width=True,
-):
+if st.button(f"SCAN LATEST 50 — {CHANNELS[channel_key]}", key=f"scan_{channel_key}", type="primary", use_container_width=True):
 try:
 with st.spinner(f"Loading {CHANNELS[channel_key]} thumbnails..."):
 scan_channel_thumbnails(channel_key)
 st.success("Thumbnail scan completed.")
 except Exception as exc:
 st.error(f"Could not scan thumbnails: {exc}")
-
 videos = st.session_state.thumbnail_videos.get(channel_key, [])
 if not videos:
 st.info("Press the scan button to load this channel's latest thumbnails.")
 return
-
 st.caption(f"{len(videos)} videos loaded. Choose a video to create a replacement.")
 for video in videos:
 video_id = video["id"]
@@ -782,14 +685,9 @@ review = video.get("review")
 with st.expander(video["title"], expanded=False):
 st.write(f'Views: {video["views"]:,} | Published: {video["published"]}')
 if video.get("thumbnail_url"):
-st.image(
-video["thumbnail_url"],
-caption="Current YouTube thumbnail",
-use_container_width=True,
-)
+st.image(video["thumbnail_url"], caption="Current YouTube thumbnail", use_container_width=True)
 else:
 st.warning("Current thumbnail URL was not available.")
-
 if review:
 col1, col2, col3 = st.columns(3)
 col1.metric("Technical score", f'{review["score"]}/100')
@@ -803,31 +701,19 @@ for suggestion in review["suggestions"]:
 st.write(f"• {suggestion}")
 else:
 st.info("Technical review unavailable for this thumbnail.")
-
 draft_key = f"{channel_key}_{video_id}"
-if st.button(
-"GENERATE NEW BRANDED THUMBNAIL",
-key=f"generate_{draft_key}",
-use_container_width=True,
-):
+if st.button("GENERATE NEW BRANDED THUMBNAIL", key=f"generate_{draft_key}", use_container_width=True):
 try:
 source = fetch_thumbnail(video.get("thumbnail_url"))
-draft = generate_branded_thumbnail(
-channel_key, video["title"], source
-)
+draft = generate_branded_thumbnail(channel_key, video["title"], source)
 st.session_state.thumbnail_drafts[draft_key] = draft.getvalue()
 st.success("New thumbnail preview generated.")
 except Exception as exc:
 st.error(f"Could not generate preview: {exc}")
-
 draft_bytes = st.session_state.thumbnail_drafts.get(draft_key)
 if draft_bytes:
 st.markdown("### Replacement Preview")
-st.image(
-draft_bytes,
-caption="New proposed thumbnail",
-use_container_width=True,
-)
+st.image(draft_bytes, caption="New proposed thumbnail", use_container_width=True)
 st.download_button(
 "DOWNLOAD PREVIEW",
 data=draft_bytes,
@@ -835,38 +721,21 @@ file_name=f"{channel_key}_{video_id}_thumbnail.jpg",
 mime="image/jpeg",
 key=f"download_{draft_key}",
 )
-st.warning(
-"YouTube par change sirf neeche approval button dabane "
-"ke baad hoga. Preview ko pehle check kar lein."
-)
+st.warning("YouTube par change sirf neeche approval button dabane ke baad hoga. Preview ko pehle check kar lein.")
 approved = st.checkbox(
 "I reviewed this preview and approve updating this exact video.",
 key=f"confirm_{draft_key}",
 )
-if st.button(
-"APPROVE & UPDATE THIS VIDEO",
-key=f"approve_{draft_key}",
-type="primary",
-disabled=not approved,
-use_container_width=True,
-):
+if st.button("APPROVE & UPDATE THIS VIDEO", key=f"approve_{draft_key}", type="primary", disabled=not approved, use_container_width=True):
 try:
 with st.spinner("Uploading approved thumbnail to YouTube..."):
-upload_thumbnail_to_youtube(
-channel_key, video_id, BytesIO(draft_bytes)
-)
-st.success(
-"YouTube accepted the thumbnail update for this video."
-)
+upload_thumbnail_to_youtube(channel_key, video_id, BytesIO(draft_bytes))
+st.success("YouTube accepted the thumbnail update for this video.")
 del st.session_state.thumbnail_drafts[draft_key]
 st.session_state.thumbnail_videos[channel_key] = []
 st.rerun()
 except HttpError as exc:
-st.error(
-"YouTube could not update this thumbnail. Check YouTube "
-"API quota, channel permissions, and thumbnail eligibility. "
-f"Details: {exc}"
-)
+st.error("YouTube could not update this thumbnail. Check YouTube API quota, channel permissions, and thumbnail eligibility. " f"Details: {exc}")
 except Exception as exc:
 st.error(f"Thumbnail update failed: {exc}")
 
@@ -914,15 +783,8 @@ show_channel("psychology")
 elif section == "Daily Channel Audit":
 st.header("📊 Daily Channel Audit")
 st.write("Fetch current channel performance and save a daily snapshot.")
-st.warning(
-"This audit only reads YouTube data. It does not change your videos "
-"or channel settings."
-)
-if st.button(
-"RUN DAILY AUDIT — BOTH CHANNELS",
-type="primary",
-use_container_width=True,
-):
+st.warning("This audit only reads YouTube data. It does not change your videos or channel settings.")
+if st.button("RUN DAILY AUDIT — BOTH CHANNELS", type="primary", use_container_width=True):
 for channel_key in CHANNELS:
 try:
 with st.spinner(f"Auditing {CHANNELS[channel_key]}..."):
@@ -940,12 +802,8 @@ display_audit(audit)
 elif section == "Video Performance Analysis":
 st.header("🎬 Video Performance Analysis")
 st.write("Analyze the latest videos using views, likes and comments.")
-st.warning(
-"This section only reads public video statistics. It does not edit videos."
-)
-if st.button(
-"ANALYZE BOTH CHANNELS", type="primary", use_container_width=True
-):
+st.warning("This section only reads public video statistics. It does not edit videos.")
+if st.button("ANALYZE BOTH CHANNELS", type="primary", use_container_width=True):
 for channel_key in CHANNELS:
 try:
 with st.spinner(f'Analyzing {CHANNELS[channel_key]} videos...'):
@@ -963,10 +821,7 @@ display_video_analysis(analysis)
 elif section == "Warnings & Approvals":
 st.header("⚠️ Warnings & Approvals")
 st.warning("No YouTube changes will be made without your explicit approval.")
-st.info(
-"Recommendations are advisory. Thumbnail changes require a separate "
-"video-specific approval in Thumbnail Manager."
-)
+st.info("Recommendations are advisory. Thumbnail changes require a separate video-specific approval in Thumbnail Manager.")
 
 elif section == "Thumbnail Manager":
 st.header("🖼️ Thumbnail Manager")
@@ -993,10 +848,7 @@ supabase.table("daily_audit_history")
 )
 if history.data:
 for item in history.data:
-st.write(
-f'**{CHANNELS.get(item["channel_key"], item["channel_key"])}** '
-f'— {item["audit_date"]}'
-)
+st.write(f'**{CHANNELS.get(item["channel_key"], item["channel_key"])}** — {item["audit_date"]}')
 col1, col2, col3 = st.columns(3)
 col1.metric("Subscribers", f'{int(item.get("subscribers", 0)):,}')
 col2.metric("Views", f'{int(item.get("total_views", 0)):,}')
