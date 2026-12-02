@@ -371,8 +371,10 @@ def run_video_analysis(channel_key):
         raise RuntimeError("No public videos found for analysis.")
 
     avg = sum(v["views"] for v in videos) / len(videos)
+
     for video in videos:
         ratio = video["views"] / avg if avg else 0
+
         if ratio >= 1.25:
             video["performance"] = "Above channel average"
             video["recommendation"] = "Study this video's topic, title and format."
@@ -382,17 +384,22 @@ def run_video_analysis(channel_key):
         else:
             video["performance"] = "Near channel average"
             video["recommendation"] = "Monitor and compare with similar videos."
+
     return {
-        "channel_name": CHANNELS[channel_key], "videos": videos,
+        "channel_name": CHANNELS[channel_key],
+        "videos": videos,
         "average_views": avg,
-        "top_views": sorted(videos, key=lambda x: x["views"], reverse=True)[:5],
-        "top_engagement": sorted(videos, key=lambda x: x["engagement"], reverse=True)[:5],
+        "top_views": sorted(
+            videos, key=lambda x: x["views"], reverse=True
+        )[:5],
+        "top_engagement": sorted(
+            videos, key=lambda x: x["engagement"], reverse=True
+        )[:5],
         "video_count_analyzed": len(videos),
         "analysis_date": date.today().isoformat(),
     }
-
-
-
+date.today().isoformat(),
+    }
 # ==================================================
 # THUMBNAIL IMAGE CHECKS / WRITTEN REDESIGN IDEAS
 # ==================================================
