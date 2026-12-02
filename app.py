@@ -457,6 +457,7 @@ extracted_text = review.get("extracted_text", "") if review else ""
     return {
         "short_text": short_text[:34], "subject": subject,
         "character": character, "palette": palette, "problems": problems,
+        "extracted_text": extracted_text,
         "layout": "Use one dominant focal point, large 2–4 word text, strong separation and generous empty space. Keep key details away from edges for mobile screens.",
     }
 
