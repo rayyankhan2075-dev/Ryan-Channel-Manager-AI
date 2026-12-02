@@ -36,18 +36,17 @@ CHANNELS = {
 }
 
 
+
 try:
     CLIENT_ID = st.secrets["google"]["client_id"]
     CLIENT_SECRET = st.secrets["google"]["client_secret"]
     SUPABASE_URL = st.secrets["supabase"]["url"]
     SUPABASE_KEY = st.secrets["supabase"]["service_role_key"]
-supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
-except Exception:
-st.error("App configuration is incomplete. Check Streamlit Secrets settings.")
-st.stop()
+    supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
-CLIENT_CONFIG = {
-"web": {
+except Exception:
+    st.error("App configuration is incomplete. Check Streamlit Secrets settings.")
+    st.stop()
 "client_id": CLIENT_ID,
 "client_secret": CLIENT_SECRET,
 "auth_uri": "https://accounts.google.com/o/oauth2/auth",
