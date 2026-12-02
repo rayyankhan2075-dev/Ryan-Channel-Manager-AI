@@ -52,22 +52,23 @@ CLIENT_CONFIG = {
 "auth_uri": "https://accounts.google.com/o/oauth2/auth",
 "token_uri": "https://oauth2.googleapis.com/token",
 "redirect_uris": [REDIRECT_URI],
-}
+
 }
 
 # Initialize each session key exactly once.
 for key, default in {
-"connected_channels": {},
-"audit_results": {},
-"video_analysis_results": {},
-"thumbnail_videos": {},
-"thumbnail_drafts": {},
+    "connected_channels": {},
+    "audit_results": {},
+    "video_analysis_results": {},
+    "thumbnail_videos": {},
+    "thumbnail_drafts": {},
 }.items():
-if key not in st.session_state:
-st.session_state[key] = default
+    if key not in st.session_state:
+        st.session_state[key] = default
 
 
 # --------------------------------------------------
+
 # GOOGLE OAUTH AND SAVED CONNECTIONS
 # --------------------------------------------------
 def create_state(channel_key):
