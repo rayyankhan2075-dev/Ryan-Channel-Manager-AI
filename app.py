@@ -541,15 +541,31 @@ def scan_channel_thumbnails(channel_key):
     videos = get_latest_videos(yt, data, 50)
     results = []
 
-    for video in videos:
+    for index, video in enumerate(videos):
         thumbnail_url = video.get("thumbnail_url")
         review = None
+        ai_review = {"status": "not_checked"}
 
         if thumbnail_url:
             try:
                 image = fetch_thumbnail(thumbnail_url)
+
                 if image:
                     review = analyze_thumbnail_image(image)
+
+                    if index < 5:
+                        try:
+                            ai_review = analyze_thumbnail_with_gemini(
+                                image,
+                                video.get("title", "Untitled video"),
+                                channel_key
+                            )
+                        except Exception as exc:
+                            ai_review = {
+                                "status": "error",
+                                "message": str(exc)
+                            }
+
             except Exception:
                 review = None
 
@@ -560,6 +576,7 @@ def scan_channel_thumbnails(channel_key):
             "published": video.get("published", ""),
             "thumbnail_url": thumbnail_url,
             "review": review,
+            "ai_review": ai_review,
         })
 
     st.session_state.thumbnail_videos[channel_key] = results
