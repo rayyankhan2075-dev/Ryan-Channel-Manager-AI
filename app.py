@@ -122,38 +122,33 @@ flow.redirect_uri = REDIRECT_URI
 auth_url, _ = flow.authorization_url(
 access_type="offline",
 prompt="consent",
-include_granted_scopes="true",
-state=state,
-)
-return auth_url
-
 
 def save_refresh_token(channel_key, refresh_token):
-existing = (
-supabase.table("youtube_connections")
-.select("refresh_token")
-.eq("channel_key", channel_key)
-.execute()
-)
-if not refresh_token:
-if existing.data:
-refresh_token = existing.data[0]["refresh_token"]
-else:
-raise RuntimeError(
-"Google did not provide a refresh token. Please reconnect."
-)
-supabase.table("youtube_connections").upsert(
-{
-"channel_key": channel_key,
-"channel_name": CHANNELS[channel_key],
-"refresh_token": refresh_token,
-},
-on_conflict="channel_key",
-).execute()
-return refresh_token
+    existing = (
+        supabase.table("youtube_connections")
+        .select("refresh_token")
+        .eq("channel_key", channel_key)
+        .execute()
+    )
 
+    if not refresh_token:
+        if existing.data:
+            refresh_token = existing.data[0]["refresh_token"]
+        else:
+            raise RuntimeError(
+                "Google did not provide a refresh token. Please reconnect."
+            )
 
-def load_channel(channel_key):
+    supabase.table("youtube_connections").upsert(
+        {
+            "channel_key": channel_key,
+            "channel_name": CHANNELS[channel_key],
+            "refresh_token": refresh_token,
+        },
+        on_conflict="channel_key",
+    ).execute()
+
+    return refresh_token
 if channel_key in st.session_state.connected_channels:
 return st.session_state.connected_channels[channel_key]
 
