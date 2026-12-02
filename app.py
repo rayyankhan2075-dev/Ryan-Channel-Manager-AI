@@ -520,10 +520,7 @@ def display_thumbnail_manager(channel_key):
         })
 
     st.session_state.thumbnail_videos[channel_key] = results
-    def scan_channel_thumbnails(channel_key):
-        yt, data = get_youtube_service(channel_key)
-    yt, data = get_youtube_service(channel_key)
-
+        yt, data = get_youtube_service(channel_key
     if not yt or not data:
         raise RuntimeError("Channel is not connected.")
 
