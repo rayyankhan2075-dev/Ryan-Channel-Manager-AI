@@ -480,10 +480,6 @@ def display_thumbnail_manager(channel_key):
                     st.write(f"• {suggestion}")
             else:
                 st.warning("Thumbnail could not be analyzed.")
-                def scan_channel_thumbnails(channel_key):
-    videos = get_latest_videos(channel_key, max_results=50)
-    results = []
-
     for video in videos:
         snippet = video.get("snippet", {})
         statistics = video.get("statistics", {})
