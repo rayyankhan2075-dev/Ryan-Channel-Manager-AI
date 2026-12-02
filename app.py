@@ -45,15 +45,17 @@ except Exception as exc:
     st.error("App configuration is incomplete. Check Streamlit Secrets settings.")
     st.stop()
 
-CLIENT_CONFIG = {
-"web": {
-"client_id": CLIENT_ID,
-"client_secret": CLIENT_SECRET,
-"auth_uri": "https://accounts.google.com/o/oauth2/auth",
-"token_uri": "https://oauth2.googleapis.com/token",
-"redirect_uris": [REDIRECT_URI],
 
+CLIENT_CONFIG = {
+    "web": {
+        "client_id": CLIENT_ID,
+        "client_secret": CLIENT_SECRET,
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+        "token_uri": "https://oauth2.googleapis.com/token",
+        "redirect_uris": [REDIRECT_URI],
+    }
 }
+
 
 # Initialize each session key exactly once.
 for key, default in {
