@@ -788,7 +788,7 @@ def display_thumbnail_manager(channel_key):
             f"Downloaded: {status.get('reports_downloaded', 0)}"
         )
 
-      flagged = []
+          flagged = []
     for video in videos:
         review = video.get("review")
 
