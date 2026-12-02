@@ -353,7 +353,10 @@ def analyze_thumbnail_image(image):
     sharpness = ImageStat.Stat(gray.filter(ImageFilter.FIND_EDGES)).mean[0]
     saturation = ImageStat.Stat(image.convert("HSV")).mean[1]
     score, suggestions = 100, []
-        try:
+
+    extracted_text = ""
+
+    try:
         extracted_text = pytesseract.image_to_string(image).strip()
         word_count = len(extracted_text.split())
 
@@ -373,35 +376,46 @@ def analyze_thumbnail_image(image):
             )
 
     except Exception:
-        extracted_text = ""
         suggestions.append("Text readability could not be checked.")
+
     if width < 1280 or height < 720:
         score -= 20
         suggestions.append("Resolution is below 1280 × 720.")
+
     ratio = width / height if height else 0
     if not 1.70 <= ratio <= 1.80:
         score -= 10
         suggestions.append("Aspect ratio is not close to 16:9.")
+
     if brightness < 65:
         score -= 10
         suggestions.append("Image may be too dark.")
     elif brightness > 205:
         score -= 8
         suggestions.append("Image may be too bright.")
+
     if contrast < 35:
         score -= 12
         suggestions.append("Low contrast may weaken subject/background separation.")
+
     if sharpness < 8:
         score -= 10
         suggestions.append("Image may look soft or blurry.")
+
     if saturation > 180:
         score -= 5
         suggestions.append("Colors may be overly saturated.")
+
     return {
-        "width": width, "height": height, "brightness": brightness,
-        "contrast": contrast, "sharpness": sharpness, "saturation": saturation,
+        "width": width,
+        "height": height,
+        "brightness": brightness,
+        "contrast": contrast,
+        "sharpness": sharpness,
+        "saturation": saturation,
         "extracted_text": extracted_text,
-        "score": max(0, score), "suggestions": suggestions,
+        "score": max(0, score),
+        "suggestions": suggestions,
     }
 
 
