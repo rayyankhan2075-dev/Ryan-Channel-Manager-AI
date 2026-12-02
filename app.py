@@ -451,7 +451,7 @@ def make_thumbnail_idea(channel_key, title, review):
         character = "Use the permanent RYAN PSYCHOLOGY young male hoodie character as the main subject, with a pose matching the idea."
         palette = "Clean white/off-white background, black-and-white character, restrained red accent."
         problems = review.get("suggestions", []) if review else ["Thumbnail image could not be inspected."]
-extracted_text = review.get("extracted_text", "") if review else ""
+        extracted_text = review.get("extracted_text", "") if review else ""
     if not problems:
         problems = ["Basic file checks passed; visual design and text readability still need manual review."]
     return {
