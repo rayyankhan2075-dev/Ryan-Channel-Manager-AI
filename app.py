@@ -68,16 +68,15 @@ for key, default in {
 "thumbnail_videos": {},
 "thumbnail_drafts": {},
 }.items():
-
-
+for key, default in {
+    "connected_channels": {},
+    "audit_results": {},
+    "video_analysis_results": {},
+    "thumbnail_videos": {},
+    "thumbnail_drafts": {},
+}.items():
     if key not in st.session_state:
         st.session_state[key] = default
-
-  
-if key not in st.session_state:
-st.session_state[key] = default
-
-
 # --------------------------------------------------
 # SECURE OAUTH STATE AND PKCE
 # --------------------------------------------------
