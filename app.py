@@ -4,7 +4,9 @@ import secrets
 import hmac
 import hashlib
 from datetime import date
+from io import BytesIO
 
+from PIL import Image, ImageStat, ImageFilter
 from google_auth_oauthlib.flow import Flow
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
@@ -117,8 +119,7 @@ def verify_state(state):
             return None, None
 
         return channel_key, derive_code_verifier(
-            channel_key,
-            nonce
+            channel_key, nonce
         )
 
     except (ValueError, AttributeError):
@@ -126,7 +127,7 @@ def verify_state(state):
 
 
 # --------------------------------------------------
-# START GOOGLE CONNECTION
+# GOOGLE CONNECTION
 # --------------------------------------------------
 
 def start_connection(channel_key):
@@ -134,8 +135,7 @@ def start_connection(channel_key):
     _, nonce, _ = state.split(".", 2)
 
     code_verifier = derive_code_verifier(
-        channel_key,
-        nonce
+        channel_key, nonce
     )
 
     flow = Flow.from_client_config(
@@ -156,18 +156,13 @@ def start_connection(channel_key):
     return auth_url
 
 
-# --------------------------------------------------
-# SAVE REFRESH TOKEN
-# --------------------------------------------------
-
 def save_refresh_token(channel_key, refresh_token):
     existing = supabase.table(
         "youtube_connections"
     ).select(
         "refresh_token"
     ).eq(
-        "channel_key",
-        channel_key
+        "channel_key", channel_key
     ).execute()
 
     if not refresh_token:
@@ -193,10 +188,6 @@ def save_refresh_token(channel_key, refresh_token):
     return refresh_token
 
 
-# --------------------------------------------------
-# LOAD SAVED CHANNEL
-# --------------------------------------------------
-
 def load_channel(channel_key):
     if channel_key in st.session_state.connected_channels:
         return st.session_state.connected_channels[channel_key]
@@ -206,8 +197,7 @@ def load_channel(channel_key):
     ).select(
         "refresh_token"
     ).eq(
-        "channel_key",
-        channel_key
+        "channel_key", channel_key
     ).execute()
 
     if not response.data:
@@ -437,14 +427,11 @@ def get_previous_audit(channel_key, today):
     ).select(
         "audit_date,subscribers,total_views,video_count"
     ).eq(
-        "channel_key",
-        channel_key
+        "channel_key", channel_key
     ).lt(
-        "audit_date",
-        today
+        "audit_date", today
     ).order(
-        "audit_date",
-        desc=True
+        "audit_date", desc=True
     ).limit(1).execute()
 
     if response.data:
@@ -470,10 +457,6 @@ def save_daily_audit(channel_key, audit_data):
     ).execute()
 
 
-# --------------------------------------------------
-# RUN DAILY CHANNEL AUDIT
-# --------------------------------------------------
-
 def run_channel_audit(channel_key):
     youtube, channel_data = get_youtube_service(channel_key)
 
@@ -496,9 +479,7 @@ def run_channel_audit(channel_key):
     video_count = int(stats.get("videoCount", 0))
 
     videos = get_latest_videos(
-        youtube,
-        {"info": channel},
-        limit=5
+        youtube, {"info": channel}, limit=5
     )
 
     today = date.today().isoformat()
@@ -522,7 +503,7 @@ def run_channel_audit(channel_key):
 
 
 # --------------------------------------------------
-# RUN VIDEO PERFORMANCE ANALYSIS
+# VIDEO PERFORMANCE ANALYSIS
 # --------------------------------------------------
 
 def run_video_analysis(channel_key):
@@ -532,16 +513,15 @@ def run_video_analysis(channel_key):
         raise Exception("Channel is not connected.")
 
     videos = get_latest_videos(
-        youtube,
-        channel_data,
-        limit=50
+        youtube, channel_data, limit=50
     )
 
     if not videos:
         raise Exception("No public videos found for analysis.")
 
-    view_values = [video["views"] for video in videos]
-    average_views = sum(view_values) / len(view_values)
+    average_views = sum(
+        video["views"] for video in videos
+    ) / len(videos)
 
     sorted_by_views = sorted(
         videos,
@@ -597,7 +577,175 @@ def run_video_analysis(channel_key):
 
 
 # --------------------------------------------------
-# DISPLAY CHANNEL INFORMATION
+# FREE THUMBNAIL ANALYSIS
+# --------------------------------------------------
+
+def analyze_thumbnail(uploaded_file, thumbnail_text=""):
+    image = Image.open(uploaded_file).convert("RGB")
+
+    width, height = image.size
+    grayscale = image.convert("L")
+
+    brightness = ImageStat.Stat(grayscale).mean[0]
+    contrast = ImageStat.Stat(grayscale).stddev[0]
+
+    edges = grayscale.filter(ImageFilter.FIND_EDGES)
+    sharpness = ImageStat.Stat(edges).mean[0]
+
+    hsv = image.convert("HSV")
+    saturation = ImageStat.Stat(hsv).mean[1]
+
+    score = 100
+    suggestions = []
+
+    # Resolution
+    if width < 1280 or height < 720:
+        score -= 20
+        suggestions.append(
+            "Resolution is below 1280 × 720. "
+            "Use a higher-resolution thumbnail."
+        )
+
+    # Aspect ratio
+    ratio = width / height if height else 0
+
+    if not 1.70 <= ratio <= 1.80:
+        score -= 10
+        suggestions.append(
+            "Use a 16:9 aspect ratio for a standard YouTube thumbnail."
+        )
+
+    # Brightness
+    if brightness < 65:
+        score -= 10
+        suggestions.append(
+            "The image looks dark. Consider increasing brightness."
+        )
+    elif brightness > 205:
+        score -= 8
+        suggestions.append(
+            "The image may be too bright. Check highlight visibility."
+        )
+
+    # Contrast
+    if contrast < 35:
+        score -= 12
+        suggestions.append(
+            "Contrast is low. Improve separation between the subject "
+            "and background."
+        )
+
+    # Sharpness
+    if sharpness < 8:
+        score -= 10
+        suggestions.append(
+            "The image may look soft. Use sharper subject details."
+        )
+
+    # Saturation
+    if saturation < 25:
+        suggestions.append(
+            "Colors are muted. Check whether stronger color separation "
+            "would improve visibility."
+        )
+    elif saturation > 180:
+        score -= 5
+        suggestions.append(
+            "Colors may be overly saturated. Keep the palette controlled."
+        )
+
+    # Thumbnail text checks
+    text = thumbnail_text.strip()
+
+    if text:
+        words = text.split()
+
+        if len(words) > 6:
+            score -= 10
+            suggestions.append(
+                "Thumbnail text is lengthy. Try using 3–6 short words."
+            )
+
+        if len(text) > 45:
+            score -= 5
+            suggestions.append(
+                "Text is very long. Shorten it for easier mobile reading."
+            )
+
+        if text != text.upper():
+            suggestions.append(
+                "Check whether uppercase text would better match "
+                "your thumbnail branding."
+            )
+    else:
+        suggestions.append(
+            "No thumbnail text was entered. Add the exact text "
+            "if you want a text-length check."
+        )
+
+    if not suggestions:
+        suggestions.append(
+            "No major technical issues detected by these basic checks."
+        )
+
+    score = max(0, min(100, score))
+
+    if score >= 85:
+        rating = "Strong technical quality"
+    elif score >= 70:
+        rating = "Good, with room to improve"
+    elif score >= 50:
+        rating = "Needs improvement"
+    else:
+        rating = "Major improvements recommended"
+
+    return {
+        "image": image,
+        "width": width,
+        "height": height,
+        "brightness": brightness,
+        "contrast": contrast,
+        "sharpness": sharpness,
+        "saturation": saturation,
+        "score": score,
+        "rating": rating,
+        "suggestions": suggestions,
+        "text": text
+    }
+
+
+def display_thumbnail_result(result, label):
+    st.subheader(label)
+
+    st.image(
+        result["image"],
+        caption=f'{result["width"]} × {result["height"]}',
+        use_container_width=True
+    )
+
+    st.metric(
+        "Technical Quality Score",
+        f'{result["score"]}/100'
+    )
+
+    st.write(f'**Assessment:** {result["rating"]}')
+
+    c1, c2 = st.columns(2)
+    c1.metric("Brightness", f'{result["brightness"]:.1f}/255')
+    c2.metric("Contrast", f'{result["contrast"]:.1f}')
+
+    c3, c4 = st.columns(2)
+    c3.metric("Sharpness indicator", f'{result["sharpness"]:.1f}')
+    c4.metric("Color saturation", f'{result["saturation"]:.1f}')
+
+    st.markdown("**Improvement Suggestions**")
+
+    for suggestion in result["suggestions"]:
+        st.write(f"• {suggestion}")
+
+
+# --------------------------------------------------
+# CHANNEL DISPLAY
 # --------------------------------------------------
 
 def show_channel(channel_key):
@@ -609,7 +757,6 @@ def show_channel(channel_key):
             stats = data["info"].get("statistics", {})
 
             st.success("Connected — Saved Permanently")
-
             st.write("Channel:", info.get("title", "Unknown"))
             st.write(
                 "Subscribers:",
@@ -624,10 +771,6 @@ def show_channel(channel_key):
         st.error(f"Could not load channel: {e}")
 
 
-# --------------------------------------------------
-# CONNECTION BUTTON
-# --------------------------------------------------
-
 def connect_button(channel_key):
     try:
         existing = supabase.table(
@@ -635,8 +778,7 @@ def connect_button(channel_key):
         ).select(
             "channel_key"
         ).eq(
-            "channel_key",
-            channel_key
+            "channel_key", channel_key
         ).execute()
 
         if existing.data:
@@ -658,11 +800,10 @@ def connect_button(channel_key):
 # DISPLAY DAILY AUDIT
 # --------------------------------------------------
 
-def display_audit(channel_key, audit):
+def display_audit(audit):
     st.subheader(audit["channel_name"])
 
     col1, col2, col3 = st.columns(3)
-
     col1.metric("Subscribers", f'{audit["subscribers"]:,}')
     col2.metric("Total Views", f'{audit["total_views"]:,}')
     col3.metric("Total Videos", f'{audit["video_count"]:,}')
@@ -675,32 +816,20 @@ def display_audit(channel_key, audit):
             f'{previous["audit_date"]}'
         )
 
-        sub_change = (
-            audit["subscribers"] -
-            int(previous.get("subscribers", 0))
-        )
-
-        view_change = (
-            audit["total_views"] -
-            int(previous.get("total_views", 0))
-        )
-
-        video_change = (
-            audit["video_count"] -
-            int(previous.get("video_count", 0))
-        )
-
         c1, c2, c3 = st.columns(3)
 
-        c1.metric("Subscriber Change", f"{sub_change:+,}")
-        c2.metric("View Change", f"{view_change:+,}")
-        c3.metric("Video Change", f"{video_change:+,}")
-
-        if sub_change < 0:
-            st.warning("Subscriber count decreased.")
-
-        if view_change < 0:
-            st.warning("Total view count decreased.")
+        c1.metric(
+            "Subscriber Change",
+            f'{audit["subscribers"] - int(previous.get("subscribers", 0)):+,}'
+        )
+        c2.metric(
+            "View Change",
+            f'{audit["total_views"] - int(previous.get("total_views", 0)):+,}'
+        )
+        c3.metric(
+            "Video Change",
+            f'{audit["video_count"] - int(previous.get("video_count", 0)):+,}'
+        )
 
     else:
         st.info(
@@ -710,10 +839,7 @@ def display_audit(channel_key, audit):
 
     st.markdown("**Recent 5 Videos**")
 
-    for index, video in enumerate(
-        audit["recent_videos"],
-        start=1
-    ):
+    for index, video in enumerate(audit["recent_videos"], start=1):
         with st.expander(f'{index}. {video["title"]}'):
             st.write(f'Views: {video["views"]:,}')
             st.write(f'Likes: {video["likes"]:,}')
@@ -725,7 +851,7 @@ def display_audit(channel_key, audit):
 
 
 # --------------------------------------------------
-# DISPLAY VIDEO PERFORMANCE ANALYSIS
+# DISPLAY VIDEO ANALYSIS
 # --------------------------------------------------
 
 def display_video_analysis(analysis):
@@ -742,23 +868,19 @@ def display_video_analysis(analysis):
         "Average Views",
         f'{analysis["average_views"]:,.0f}'
     )
-
     col2.metric(
         "Videos Analyzed",
         analysis["video_count_analyzed"]
     )
 
     st.info(
-        "Comparisons use the average lifetime views of the latest "
-        "videos analyzed. They do not measure daily view growth."
+        "Comparisons use average lifetime views of the latest videos. "
+        "They do not measure daily view growth."
     )
 
     st.markdown("### 🏆 Top 5 Videos by Views")
 
-    for index, video in enumerate(
-        analysis["top_views"],
-        start=1
-    ):
+    for index, video in enumerate(analysis["top_views"], start=1):
         with st.expander(f'{index}. {video["title"]}'):
             st.write(f'Views: {video["views"]:,}')
             st.write(f'Likes: {video["likes"]:,}')
@@ -767,10 +889,7 @@ def display_video_analysis(analysis):
 
     st.markdown("### ❤️ Top 5 by Engagement Rate")
 
-    for index, video in enumerate(
-        analysis["top_engagement"],
-        start=1
-    ):
+    for index, video in enumerate(analysis["top_engagement"], start=1):
         with st.expander(f'{index}. {video["title"]}'):
             st.write(f'Engagement rate: {video["engagement"]:.2f}%')
             st.write(f'Views: {video["views"]:,}')
@@ -790,16 +909,13 @@ def display_video_analysis(analysis):
 
             if video["performance"] == "Above channel average":
                 st.success(video["performance"])
-
             elif video["performance"] == "Below channel average":
                 st.warning(video["performance"])
-
             else:
                 st.info(video["performance"])
 
             st.write("**Recommendation:**")
             st.write(video["recommendation"])
-
             st.caption(f'Published: {video["published"]}')
 
 
@@ -845,30 +961,22 @@ if section == "Dashboard":
 
 
 # --------------------------------------------------
-# RYAN FINANCE
+# FINANCE
 # --------------------------------------------------
 
 elif section == "RYAN FINANCE":
     st.header("💰 RYAN FINANCE")
-
-    st.info(
-        "Topic Finder, Scripts, Visuals, SEO and Thumbnails"
-    )
-
+    st.info("Topic Finder, Scripts, Visuals, SEO and Thumbnails")
     show_channel("finance")
 
 
 # --------------------------------------------------
-# RYAN PSYCHOLOGY
+# PSYCHOLOGY
 # --------------------------------------------------
 
 elif section == "RYAN PSYCHOLOGY":
     st.header("🧠 RYAN PSYCHOLOGY")
-
-    st.info(
-        "Psychology Topics, Scripts, Visuals, SEO and Thumbnails"
-    )
-
+    st.info("Psychology Topics, Scripts, Visuals, SEO and Thumbnails")
     show_channel("psychology")
 
 
@@ -895,11 +1003,8 @@ elif section == "Daily Channel Audit":
     ):
         for channel_key in CHANNELS:
             try:
-                with st.spinner(
-                    f"Auditing {CHANNELS[channel_key]}..."
-                ):
+                with st.spinner(f"Auditing {CHANNELS[channel_key]}..."):
                     result = run_channel_audit(channel_key)
-
                     st.session_state.audit_results[channel_key] = result
 
                 st.success(
@@ -916,7 +1021,7 @@ elif section == "Daily Channel Audit":
 
         if audit:
             st.divider()
-            display_audit(channel_key, audit)
+            display_audit(audit)
 
 
 # --------------------------------------------------
@@ -979,8 +1084,7 @@ elif section == "Warnings & Approvals":
     st.header("⚠️ Warnings & Approvals")
 
     st.warning(
-        "No YouTube changes will be made without your "
-        "explicit approval."
+        "No YouTube changes will be made without your explicit approval."
     )
 
     st.info(
@@ -994,8 +1098,112 @@ elif section == "Warnings & Approvals":
 # --------------------------------------------------
 
 elif section == "Thumbnail Analysis":
-    st.header("Thumbnail Analysis")
-    st.info("Thumbnail analysis tools will be added in a later step.")
+    st.header("🖼️ Free Thumbnail Analysis")
+
+    st.write(
+        "Upload your thumbnail to check its technical quality "
+        "and receive improvement suggestions."
+    )
+
+    st.info(
+        "Free analysis uses image measurements and simple rules. "
+        "It is not an AI opinion about the thumbnail's meaning or "
+        "whether viewers will click it."
+    )
+
+    st.markdown("### Analyze One Thumbnail")
+
+    uploaded = st.file_uploader(
+        "Upload thumbnail",
+        type=["png", "jpg", "jpeg", "webp"],
+        key="single_thumbnail"
+    )
+
+    thumbnail_text = st.text_input(
+        "Enter the exact thumbnail text (optional)",
+        placeholder="Example: THE HIDDEN COST"
+    )
+
+    if uploaded:
+        try:
+            result = analyze_thumbnail(
+                uploaded,
+                thumbnail_text
+            )
+            display_thumbnail_result(
+                result,
+                "Thumbnail Analysis Result"
+            )
+
+        except Exception as e:
+            st.error(f"Could not analyze this image: {e}")
+
+    st.divider()
+
+    st.markdown("### Compare Two Thumbnails")
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        image_a = st.file_uploader(
+            "Upload Thumbnail A",
+            type=["png", "jpg", "jpeg", "webp"],
+            key="compare_thumbnail_a"
+        )
+
+    with col2:
+        image_b = st.file_uploader(
+            "Upload Thumbnail B",
+            type=["png", "jpg", "jpeg", "webp"],
+            key="compare_thumbnail_b"
+        )
+
+    if image_a and image_b:
+        try:
+            result_a = analyze_thumbnail(image_a)
+            result_b = analyze_thumbnail(image_b)
+
+            left, right = st.columns(2)
+
+            with left:
+                display_thumbnail_result(
+                    result_a,
+                    "Thumbnail A"
+                )
+
+            with right:
+                display_thumbnail_result(
+                    result_b,
+                    "Thumbnail B"
+                )
+
+            st.divider()
+            st.subheader("Comparison Result")
+
+            difference = result_a["score"] - result_b["score"]
+
+            if difference > 0:
+                st.success(
+                    f"Thumbnail A has a {difference}-point higher "
+                    "technical quality score."
+                )
+            elif difference < 0:
+                st.success(
+                    f"Thumbnail B has a {abs(difference)}-point higher "
+                    "technical quality score."
+                )
+            else:
+                st.info(
+                    "Both thumbnails have the same technical quality score."
+                )
+
+            st.caption(
+                "A higher technical score does not guarantee more clicks. "
+                "Topic, audience interest and design choices also matter."
+            )
+
+        except Exception as e:
+            st.error(f"Could not compare thumbnails: {e}")
 
 
 # --------------------------------------------------
@@ -1020,8 +1228,7 @@ elif section == "Performance History":
         ).select(
             "*"
         ).order(
-            "audit_date",
-            desc=True
+            "audit_date", desc=True
         ).limit(50).execute()
 
         if history.data:
@@ -1037,12 +1244,10 @@ elif section == "Performance History":
                     "Subscribers",
                     f'{int(item.get("subscribers", 0)):,}'
                 )
-
                 c2.metric(
                     "Views",
                     f'{int(item.get("total_views", 0)):,}'
                 )
-
                 c3.metric(
                     "Videos",
                     f'{int(item.get("video_count", 0)):,}'
