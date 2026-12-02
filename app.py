@@ -341,9 +341,11 @@ def run_video_analysis(channel_key):
     }
 
 
+
 # ==================================================
 # THUMBNAIL IMAGE CHECKS / WRITTEN REDESIGN IDEAS
 # ==================================================
+
 def show_channel(channel_key):
     try:
         data = load_channel(channel_key)
@@ -358,16 +360,24 @@ def show_channel(channel_key):
             st.warning("Not connected yet.")
     except Exception as exc:
         st.error(f"Could not load channel: {exc}")
+
+
 def analyze_thumbnail_image(image):
     image = image.convert("RGB")
     width, height = image.size
     gray = image.convert("L")
+
     brightness = ImageStat.Stat(gray).mean[0]
     contrast = ImageStat.Stat(gray).stddev[0]
-    sharpness = ImageStat.Stat(gray.filter(ImageFilter.FIND_EDGES)).mean[0]
-    saturation = ImageStat.Stat(image.convert("HSV")).mean[1]
-    score, suggestions = 100, []
+    sharpness = ImageStat.Stat(
+        gray.filter(ImageFilter.FIND_EDGES)
+    ).mean[0]
+    saturation = ImageStat.Stat(
+        image.convert("HSV")
+    ).mean[1]
 
+    score = 100
+    suggestions = []
     extracted_text = ""
 
     try:
@@ -377,18 +387,16 @@ def analyze_thumbnail_image(image):
         if word_count > 8:
             score -= 10
             suggestions.append(
-                f"Thumbnail text may be crowded ({word_count} words). "
-                "Consider using fewer, stronger words."
+                f"Text may be crowded ({word_count} words). Use fewer, stronger words."
             )
-        elif 1 <= word_count <= 8:
+        elif word_count > 0:
             suggestions.append(
-                f"OCR detected {word_count} words. Check that the text is large and readable."
+                f"OCR detected {word_count} words. Check mobile readability."
             )
         else:
             suggestions.append(
                 "No text detected. An image-led thumbnail can still work well."
             )
-
     except Exception:
         suggestions.append("Text readability could not be checked.")
 
@@ -410,7 +418,7 @@ def analyze_thumbnail_image(image):
 
     if contrast < 35:
         score -= 12
-        suggestions.append("Low contrast may weaken subject/background separation.")
+        suggestions.append("Low contrast may weaken subject separation.")
 
     if sharpness < 8:
         score -= 10
@@ -436,9 +444,122 @@ def analyze_thumbnail_image(image):
 def fetch_thumbnail(url):
     if not url:
         return None
+
     response = requests.get(url, timeout=20)
     response.raise_for_status()
-    return Image.open(BytesIO(response.content)).convert("RGB")
+
+    return Image.open(
+        BytesIO(response.content)
+    ).convert("RGB")
+
+
+def scan_channel_thumbnails(channel_key):
+    yt, data = get_youtube_service(channel_key)
+
+    if not yt or not data:
+        raise RuntimeError("Channel is not connected.")
+
+    videos = get_latest_videos(yt, data, 50)
+    results = []
+
+    for video in videos:
+        thumbnail_url = video.get("thumbnail_url")
+        review = None
+
+        if thumbnail_url:
+            try:
+                image = fetch_thumbnail(thumbnail_url)
+                if image:
+                    review = analyze_thumbnail_image(image)
+            except Exception:
+                review = None
+
+        results.append({
+            "video_id": video.get("id"),
+            "title": video.get("title", "Untitled video"),
+            "views": video.get("views", 0),
+            "published": video.get("published", ""),
+            "thumbnail_url": thumbnail_url,
+            "review": review,
+        })
+
+    st.session_state.thumbnail_videos[channel_key] = results
+
+
+def make_thumbnail_idea(channel_key, title, review):
+    low = title.lower()
+
+    words = [
+        word for word in re.findall(r"[A-Za-z0-9']+", title.upper())
+        if word not in {
+            "THE", "A", "AN", "AND", "OR", "OF", "TO", "IN", "ON",
+            "FOR", "WITH", "HOW", "WHY", "WHAT", "IS", "ARE", "WAS",
+            "WERE", "THIS", "THAT", "YOUR", "YOU", "FROM", "AT", "BY",
+        }
+    ]
+
+    short_text = " ".join(words[:4]) or "THE BIG IDEA"
+
+    if channel_key == "finance":
+        if any(x in low for x in ["bank", "svb", "collapse", "crisis"]):
+            subject = "One large bank building or bank sign with a dramatic crack."
+        elif any(x in low for x in ["inflation", "price", "cost", "salary", "pay"]):
+            subject = "A large wallet or paycheck beside rising price tags."
+        elif any(x in low for x in ["stock", "ipo", "invest", "market", "share"]):
+            subject = "One bold stock-market symbol with a clear price movement."
+        elif any(x in low for x in ["debt", "bond", "loan", "credit"]):
+            subject = "A large debt document or loan bill with a heavy chain."
+        else:
+            subject = "One oversized object representing the video's main financial subject."
+
+        character = (
+            "Add the permanent RYAN FINANCE minimalist stickman beside "
+            "the main object, reacting to it."
+        )
+        palette = "Dark red, black and off-white only."
+
+    else:
+        if any(x in low for x in ["present bias", "procrast", "delay", "future"]):
+            subject = "Show the character choosing an immediate small reward over a larger future reward."
+        elif any(x in low for x in ["anxiety", "fear", "stress", "worry"]):
+            subject = "Show the character facing one oversized thought cloud or pressure symbol."
+        elif any(x in low for x in ["habit", "motivation", "discipline", "routine"]):
+            subject = "Show one simple habit-loop metaphor with the character taking the first step."
+        elif any(x in low for x in ["relationship", "people", "social", "friend"]):
+            subject = "Show two simple characters with a clear emotional or communication cue."
+        else:
+            subject = "Show one relatable everyday situation that makes the psychological idea obvious."
+
+        character = (
+            "Use the permanent RYAN PSYCHOLOGY young male hoodie character "
+            "as the main subject."
+        )
+        palette = "White/off-white background, black-and-white character, restrained red accent."
+
+    problems = (
+        review.get("suggestions", [])
+        if review else ["Thumbnail image could not be inspected."]
+    )
+    extracted_text = review.get("extracted_text", "") if review else ""
+
+    if not problems:
+        problems = [
+            "Basic file checks passed; visual design and readability still need manual review."
+        ]
+
+    return {
+        "short_text": short_text[:34],
+        "subject": subject,
+        "character": character,
+        "palette": palette,
+        "problems": problems,
+        "extracted_text": extracted_text,
+        "layout": (
+            "Use one dominant focal point, large 2–4 word text, "
+            "strong separation and generous empty space."
+        ),
+    }
+
 
 def display_thumbnail_manager(channel_key):
     st.header("🖼️ Thumbnail Manager")
@@ -449,22 +570,21 @@ def display_thumbnail_manager(channel_key):
 
     videos = st.session_state.thumbnail_videos.get(channel_key, [])
 
+    if st.button(
+        f"SCAN LATEST 50 — {CHANNELS[channel_key]}",
+        key=f"scan_{channel_key}"
+    ):
+        try:
+            with st.spinner("Scanning thumbnails..."):
+                scan_channel_thumbnails(channel_key)
+            st.success("Scan completed.")
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Scan failed: {exc}")
+
     if not videos:
-        st.info("No thumbnail scan results yet.")
-
-        if st.button(
-            f"SCAN LATEST 50 — {CHANNELS[channel_key]}",
-            key=f"scan_{channel_key}"
-        ):
-            try:
-                with st.spinner("Scanning thumbnails..."):
-                    scan_channel_thumbnails(channel_key)
-                st.success("Scan completed.")
-                st.rerun()
-            except Exception as exc:
-                st.error(f"Scan failed: {exc}")
-
-        return     
+        st.info("No thumbnail scan results yet. Click Scan Latest 50.")
+        return
 
     flagged = []
 
@@ -474,136 +594,59 @@ def display_thumbnail_manager(channel_key):
             flagged.append(video)
 
     if not flagged:
-        st.success("No problematic thumbnails detected.")
+        st.success("No technical thumbnail problems detected.")
+        st.caption(
+            "This basic check cannot guarantee strong design or high CTR."
+        )
         return
 
     st.warning(f"{len(flagged)} thumbnails need review.")
 
-    for video in flagged:
+    for index, video in enumerate(flagged, 1):
         review = video.get("review")
-        with st.expander(video.get("title", "Untitled video")):
+        idea = make_thumbnail_idea(
+            channel_key,
+            video.get("title", "Untitled video"),
+            review,
+        )
+
+        with st.expander(
+            f'{index}. {video.get("title", "Untitled video")}',
+            expanded=True,
+        ):
             st.write(f'Views: {video.get("views", 0):,}')
 
             if video.get("thumbnail_url"):
-                st.image(video["thumbnail_url"], use_container_width=True)
+                st.image(
+                    video["thumbnail_url"],
+                    caption="Current thumbnail",
+                    use_container_width=True,
+                )
 
             if review:
                 st.metric("Technical score", f'{review["score"]}/100')
-                for suggestion in review.get("suggestions", []):
-                    st.write(f"• {suggestion}")
+                st.markdown("**Detected problems**")
+                for problem in idea["problems"]:
+                    st.write(f"• {problem}")
             else:
-                st.warning("Thumbnail could not be analyzed.")
-    for video in videos:
-        snippet = video.get("snippet", {})
-        statistics = video.get("statistics", {})
-        thumbnail_url = fetch_thumbnail(video)
-        review = None
+                st.warning("Thumbnail image could not be inspected.")
 
-        if thumbnail_url:
-            try:
-                import requests
-                from io import BytesIO
+            st.markdown("### Suggested redesign idea")
+            st.write("**Main visual:**", idea["subject"])
+            st.write("**RYAN character:**", idea["character"])
+            st.write("**Suggested text:**", idea["short_text"])
+            st.write("**Brand style:**", idea["palette"])
+            st.write("**Layout:**", idea["layout"])
 
-                response = requests.get(thumbnail_url, timeout=15)
-                response.raise_for_status()
-                image = Image.open(BytesIO(response.content))
-                review = analyze_thumbnail_image(image)
-            except Exception:
-                review = None
+            st.markdown("**Text detected in current thumbnail:**")
+            if idea["extracted_text"]:
+                st.write(idea["extracted_text"])
+            else:
+                st.caption("No readable text detected by OCR.")
 
-        results.append({
-            "video_id": video.get("id"),
-            "title": snippet.get("title", "Untitled video"),
-            "views": int(statistics.get("viewCount", 0)),
-            "thumbnail_url": thumbnail_url,
-            "review": review,
-        })
-
-    st.session_state.thumbnail_videos[channel_key] = results
-        yt, data = get_youtube_service(channel_key
-    if not yt or not data:
-        raise RuntimeError("Channel is not connected.")
-
-    videos = get_latest_videos(yt, data, 50)
-    results = []
-
-    for video in videos:
-        snippet = video.get("snippet", {})
-        statistics = video.get("statistics", {})
-        thumbnail_url = fetch_thumbnail(video)
-        review = None
-
-        if thumbnail_url:
-            try:
-                import requests
-                from io import BytesIO
-
-                response = requests.get(thumbnail_url, timeout=15)
-                response.raise_for_status()
-                image = Image.open(BytesIO(response.content))
-                review = analyze_thumbnail_image(image)
-            except Exception:
-                review = None
-
-        results.append({
-            "video_id": video.get("id"),
-            "title": snippet.get("title", "Untitled video"),
-            "views": int(statistics.get("viewCount", 0) or 0),
-            "thumbnail_url": thumbnail_url,
-            "review": review,
-        })
-
-    st.session_state.thumbnail_videos[channel_key] = results
-def make_thumbnail_idea(channel_key, title, review):
-    low = title.lower()
-    words = [
-        w for w in re.findall(r"[A-Za-z0-9']+", title.upper())
-        if w not in {
-            "THE", "A", "AN", "AND", "OR", "OF", "TO", "IN", "ON",
-            "FOR", "WITH", "HOW", "WHY", "WHAT", "IS", "ARE", "WAS",
-            "WERE", "THIS", "THAT", "YOUR", "YOU", "FROM", "AT", "BY",
-        }
-    ]
-    short_text = " ".join(words[:4]) or "THE BIG IDEA"
-    if channel_key == "finance":
-        if any(x in low for x in ["bank", "svb", "collapse", "crisis"]):
-            subject = "One large bank building or bank sign with a dramatic crack; make the banking crisis instantly understandable."
-        elif any(x in low for x in ["inflation", "price", "cost", "raise", "salary", "pay"]):
-            subject = "A large wallet or paycheck beside rising price tags, showing money losing purchasing power."
-        elif any(x in low for x in ["stock", "ipo", "invest", "market", "share"]):
-            subject = "One bold stock-market symbol with a clear price movement; avoid tiny chart details."
-        elif any(x in low for x in ["debt", "bond", "loan", "credit"]):
-            subject = "A large debt document or loan bill with a heavy weight/chain visual."
-        else:
-            subject = "One oversized object representing the video's main financial subject, paired with one clear consequence."
-        character = "Add the permanent RYAN FINANCE minimalist stickman beside the main object, reacting to it; keep the finance subject dominant."
-        palette = "Dark red, black and off-white only; reserve red for the key warning."
-    else:
-        if any(x in low for x in ["present bias", "procrast", "delay", "future"]):
-            subject = "Show the character choosing an immediate small reward while a larger future reward sits farther away."
-        elif any(x in low for x in ["anxiety", "fear", "stress", "worry"]):
-            subject = "Show the psychology character facing one oversized thought cloud or pressure symbol."
-        elif any(x in low for x in ["habit", "motivation", "discipline", "routine"]):
-            subject = "Show one simple habit-loop metaphor with the character taking the first step."
-        elif any(x in low for x in ["relationship", "people", "social", "friend"]):
-            subject = "Show two simple characters with a clear emotional or communication cue between them."
-        else:
-            subject = "Show one relatable everyday situation that makes the video's psychological idea obvious."
-        character = "Use the permanent RYAN PSYCHOLOGY young male hoodie character as the main subject, with a pose matching the idea."
-        palette = "Clean white/off-white background, black-and-white character, restrained red accent."
-        problems = review.get("suggestions", []) if review else ["Thumbnail image could not be inspected."]
-        extracted_text = review.get("extracted_text", "") if review else ""
-    if not problems:
-        problems = ["Basic file checks passed; visual design and text readability still need manual review."]
-    return {
-        "short_text": short_text[:34], "subject": subject,
-        "character": character, "palette": palette, "problems": problems,
-        "extracted_text": extracted_text,
-        "layout": "Use one dominant focal point, large 2–4 word text, strong separation and generous empty space. Keep key details away from edges for mobile screens.",
-    }
-
-
-# ==================================================
+            st.caption(
+                "Advice only. This app does not generate or change YouTube thumbnails."
+            )
 # YOUTUBE ANALYTICS API: SUPPORTED METRICS ONLY
 # ==================================================
 def get_video_analytics(channel_key, days=28):
