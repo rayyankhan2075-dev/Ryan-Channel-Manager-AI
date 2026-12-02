@@ -758,6 +758,13 @@ def display_thumbnail_manager(channel_key):
                 st.markdown("**AI redesign suggestions**")
                 for suggestion in ai_review.get("redesign", []):
                     st.write(f"• {suggestion}")
+                                elif ai_review.get("status") == "error":
+                st.warning(
+                    "Gemini AI review failed: "
+                    + ai_review.get("message", "Unknown error")
+                )
+            else:
+                st.caption("Gemini AI review was not run for this thumbnail.")
 
             elif ai_review.get("status") == "error":
                 st.warning(
