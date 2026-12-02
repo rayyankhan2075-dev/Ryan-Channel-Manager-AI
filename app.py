@@ -85,29 +85,35 @@ def create_state(channel_key):
 
 def derive_code_verifier(channel_key, nonce):
     payload = f"pkce:{channel_key}.{nonce}"
+    
     return hmac.new(
         CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
     ).hexdigest()
 
+
 def verify_state(state):
-try:
-channel_key, nonce, signature = state.split(".", 2)
-if channel_key not in CHANNELS:
-return None, None
-payload = f"{channel_key}.{nonce}"
-expected = hmac.new(
-CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
-).hexdigest()
-if not hmac.compare_digest(signature, expected):
-return None, None
-return channel_key, derive_code_verifier(channel_key, nonce)
-except (ValueError, AttributeError):
-return None, None
+    try:
+        channel_key, nonce, signature = state.split(".", 2)
+        if channel_key not in CHANNELS:
+            return None, None
+
+        payload = f"{channel_key}.{nonce}"
+        expected = hmac.new(
+            CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
+        ).hexdigest()
+
+        if not hmac.compare_digest(signature, expected):
+            return None, None
+
+        return channel_key, derive_code_verifier(channel_key, nonce)
+
+    except (ValueError, AttributeError):
+        return None, None
 
 
 def start_connection(channel_key):
-state = create_state(channel_key)
-_, nonce, _ = state.split(".", 2)
+    state = create_state(channel_key)
+    _, nonce, _ = state.split(".", 2)
 verifier = derive_code_verifier(channel_key, nonce)
 flow = Flow.from_client_config(
 CLIENT_CONFIG, scopes=SCOPES, code_verifier=verifier
