@@ -45,6 +45,7 @@ try:
     supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 
 
+
 CLIENT_CONFIG = {
     "web": {
         "client_id": CLIENT_ID,
@@ -54,13 +55,6 @@ CLIENT_CONFIG = {
         "redirect_uris": [REDIRECT_URI],
     }
 }
-"video_analysis_results": {},
-"thumbnail_videos": {},
-"thumbnail_drafts": {},
-}.items():
-if key not in st.session_state:
-st.session_state[key] = default
-
 
 # --------------------------------------------------
 # GOOGLE OAUTH AND SAVED CONNECTIONS
