@@ -69,25 +69,25 @@ for key, default in {
         st.session_state[key] = default
 
 
-# --------------------------------------------------
 
+# --------------------------------------------------
 # GOOGLE OAUTH AND SAVED CONNECTIONS
 # --------------------------------------------------
+
 def create_state(channel_key):
-nonce = secrets.token_urlsafe(24)
-payload = f"{channel_key}.{nonce}"
-signature = hmac.new(
-CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
-).hexdigest()
-return f"{payload}.{signature}"
+    nonce = secrets.token_urlsafe(24)
+    payload = f"{channel_key}.{nonce}"
+    signature = hmac.new(
+        CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
+    ).hexdigest()
+    return f"{payload}.{signature}"
 
 
 def derive_code_verifier(channel_key, nonce):
-payload = f"pkce:{channel_key}.{nonce}"
-return hmac.new(
-CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
-).hexdigest()
-
+    payload = f"pkce:{channel_key}.{nonce}"
+    return hmac.new(
+        CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
+    ).hexdigest()
 
 def verify_state(state):
 try:
