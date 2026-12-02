@@ -451,7 +451,20 @@ def display_thumbnail_manager(channel_key):
 
     if not videos:
         st.info("No thumbnail scan results yet.")
-        return
+
+        if st.button(
+            f"SCAN LATEST 50 — {CHANNELS[channel_key]}",
+            key=f"scan_{channel_key}"
+        ):
+            try:
+                with st.spinner("Scanning thumbnails..."):
+                    scan_channel_thumbnails(channel_key)
+                st.success("Scan completed.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Scan failed: {exc}")
+
+        return     
 
     flagged = []
 
