@@ -68,6 +68,12 @@ for key, default in {
 "thumbnail_videos": {},
 "thumbnail_drafts": {},
 }.items():
+
+
+    if key not in st.session_state:
+        st.session_state[key] = default
+
+  
 if key not in st.session_state:
 st.session_state[key] = default
 
