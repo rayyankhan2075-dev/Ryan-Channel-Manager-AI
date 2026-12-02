@@ -9,6 +9,7 @@ from io import StringIO, BytesIO
 import requests
 import streamlit as st
 from PIL import Image, ImageFilter, ImageStat
+import pytesseract
 from google_auth_oauthlib.flow import Flow
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
