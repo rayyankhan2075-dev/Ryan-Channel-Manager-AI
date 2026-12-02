@@ -791,8 +791,12 @@ def display_thumbnail_manager(channel_key):
     flagged = []
     for video in videos:
         review = video.get("review")
-        if review is None or review.get("score", 100) < 80 or video.get("low_ctr_flag"):
-            flagged.append(video)
+if (
+    review is None
+    or review.get("score", 100) < 80
+    or video.get("low_ctr_flag")
+    or any("crowded" in s.lower() for s in review.get("suggestions", []))
+):            flagged.append(video)
 
     if not flagged:
         st.success(
