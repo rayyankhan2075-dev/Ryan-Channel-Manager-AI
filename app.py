@@ -697,7 +697,14 @@ def display_thumbnail_manager(channel_key):
         return
 
     st.warning(f"{len(flagged)} thumbnails need review.")
-
+    ai_checked = sum(
+        1 for video in videos
+        if video.get("ai_review", {}).get("status") == "ok"
+    )
+    st.caption(
+        f"Gemini AI reviewed {ai_checked} thumbnails. "
+        "AI review is limited to the latest 5 per scan."
+    )
     for index, video in enumerate(flagged, 1):
         review = video.get("review")
         idea = make_thumbnail_idea(
