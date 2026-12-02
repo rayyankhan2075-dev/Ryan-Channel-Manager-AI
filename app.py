@@ -229,42 +229,87 @@ def get_thumbnail_url(thumbnails):
     return None
 
 
-def get_latest_videos(youtube, channel_data, limit=50):
+def get_latest_videos(youtube, channel_data, limit=None):
     uploads = (
         channel_data["info"].get("contentDetails", {})
         .get("relatedPlaylists", {}).get("uploads")
     )
+
     if not uploads:
         return []
-    playlist = youtube.playlistItems().list(
-        part="snippet", playlistId=uploads, maxResults=min(limit, 50)
-    ).execute()
+
     ids = []
-    for item in playlist.get("items", []):
-        vid = item.get("snippet", {}).get("resourceId", {}).get("videoId")
-        if vid:
-            ids.append(vid)
-    if not ids:
-        return []
-    result = youtube.videos().list(
-        part="snippet,statistics", id=",".join(ids)
-    ).execute()
+    page_token = None
+
+    while True:
+        response = youtube.playlistItems().list(
+            part="snippet",
+            playlistId=uploads,
+            maxResults=50,
+            pageToken=page_token
+        ).execute()
+
+        for item in response.get("items", []):
+            vid = item.get("snippet", {}).get(
+                "resourceId", {}
+            ).get("videoId")
+
+            if vid:
+                ids.append(vid)
+
+        page_token = response.get("nextPageToken")
+
+        if not page_token:
+            break
+
+        if limit and len(ids) >= limit:
+            ids = ids[:limit]
+            break
+
     videos = []
-    for item in result.get("items", []):
-        snip, stats = item.get("snippet", {}), item.get("statistics", {})
+    video_details = {}
+
+    for start in range(0, len(ids), 50):
+        batch = ids[start:start + 50]
+
+        result = youtube.videos().list(
+            part="snippet,statistics",
+            id=",".join(batch)
+        ).execute()
+
+        for item in result.get("items", []):
+            video_details[item["id"]] = item
+
+    for video_id in ids:
+        item = video_details.get(video_id)
+
+        if not item:
+            continue
+
+        snip = item.get("snippet", {})
+        stats = item.get("statistics", {})
+
         views = int(stats.get("viewCount", 0) or 0)
         likes = int(stats.get("likeCount", 0) or 0)
         comments = int(stats.get("commentCount", 0) or 0)
-        videos.append({
-            "id": item.get("id"),
-            "title": snip.get("title", "Untitled video"),
-            "views": views, "likes": likes, "comments": comments,
-            "engagement": ((likes + comments) / views * 100) if views else 0,
-            "published": snip.get("publishedAt", ""),
-            "thumbnail_url": get_thumbnail_url(snip.get("thumbnails", {})),
-        })
-    return videos
 
+        videos.append({
+            "id": video_id,
+            "title": snip.get("title", "Untitled video"),
+            "views": views,
+            "likes": likes,
+            "comments": comments,
+            "engagement": (
+                ((likes + comments) / views * 100)
+                if views else 0
+            ),
+            "published": snip.get("publishedAt", ""),
+            "thumbnail_url": get_thumbnail_url(
+                snip.get("thumbnails", {})
+            ),
+        })
+
+    return videos
 
 # ==================================================
 # DAILY AUDIT / VIDEO PERFORMANCE
