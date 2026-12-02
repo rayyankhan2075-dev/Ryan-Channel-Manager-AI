@@ -7,13 +7,12 @@ from io import BytesIO
 
 import requests
 import streamlit as st
-from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageStat
+from PIL import Image, ImageFilter, ImageStat
 from google_auth_oauthlib.flow import Flow
 from google.oauth2.credentials import Credentials
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from googleapiclient.http import MediaIoBaseUpload
 from supabase import create_client
 
 
@@ -461,156 +460,58 @@ def analyze_thumbnail_image(image):
     }
 
 
-def load_font(size, bold=True):
-    candidates = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-        if bold
-        else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf"
-        if bold
-        else "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-    ]
-    for path in candidates:
-        try:
-            return ImageFont.truetype(path, size)
-        except OSError:
-            continue
-    return ImageFont.load_default()
+def make_thumbnail_idea(channel_key, title, review):
+    """Return a practical written redesign brief based on the video title."""
+    title_lower = title.lower()
+    short_text = " ".join(
+        word for word in re.findall(r"[A-Za-z0-9']+", title.upper())
+        if word not in {
+            "THE", "A", "AN", "AND", "OR", "OF", "TO", "IN", "ON",
+            "FOR", "WITH", "HOW", "WHY", "WHAT", "IS", "ARE", "WAS",
+            "WERE", "THIS", "THAT", "YOUR", "YOU", "FROM", "AT", "BY",
+        }
+    )
+    short_text = " ".join(short_text.split()[:4]) or "THE BIG PROBLEM"
 
-
-def make_short_thumbnail_text(title):
-    clean = re.sub(r"[^A-Za-z0-9' ]", " ", title.upper())
-    words = clean.split()
-    stop = {
-        "THE", "A", "AN", "AND", "OR", "OF", "TO", "IN", "ON", "FOR",
-        "WITH", "HOW", "WHY", "WHAT", "IS", "ARE", "WAS", "WERE",
-        "THIS", "THAT", "YOUR", "YOU", "FROM", "AT", "BY", "IT",
-    }
-    selected = [word for word in words if word not in stop][:4]
-    if not selected:
-        selected = words[:4]
-    return " ".join(selected)[:42] if selected else "WATCH NOW"
-
-
-def draw_ryan_stickman(draw, x, y, scale=1.0, color=(20, 20, 20)):
-    line_width = max(4, int(7 * scale))
-    radius = int(48 * scale)
-    cx, cy = int(x), int(y)
-    draw.ellipse(
-        (cx - radius, cy - radius, cx + radius, cy + radius),
-        outline=color,
-        width=line_width,
-    )
-    eye_radius = max(3, int(5 * scale))
-    draw.ellipse(
-        (cx - 18, cy - 10, cx - 18 + 2 * eye_radius, cy - 10 + 2 * eye_radius),
-        fill=color,
-    )
-    draw.ellipse(
-        (cx + 12, cy - 10, cx + 12 + 2 * eye_radius, cy - 10 + 2 * eye_radius),
-        fill=color,
-    )
-    draw.arc(
-        (cx - 16, cy + 3, cx + 16, cy + 28),
-        start=10,
-        end=170,
-        fill=color,
-        width=max(3, int(4 * scale)),
-    )
-    top = cy + radius + int(8 * scale)
-    body_end = top + int(125 * scale)
-    draw.line((cx, top, cx, body_end), fill=color, width=line_width)
-    draw.line(
-        (cx, top + int(25 * scale), cx - int(65 * scale), top + int(95 * scale)),
-        fill=color,
-        width=line_width,
-    )
-    draw.line(
-        (cx, top + int(25 * scale), cx + int(65 * scale), top + int(95 * scale)),
-        fill=color,
-        width=line_width,
-    )
-    draw.line(
-        (cx, body_end, cx - int(48 * scale), body_end + int(85 * scale)),
-        fill=color,
-        width=line_width,
-    )
-    draw.line(
-        (cx, body_end, cx + int(48 * scale), body_end + int(85 * scale)),
-        fill=color,
-        width=line_width,
-    )
-
-
-def fit_title_lines(draw, text, font, max_width, max_lines=3):
-    words = text.split()
-    lines = []
-    current = ""
-    for word in words:
-        candidate = f"{current} {word}".strip()
-        if draw.textbbox((0, 0), candidate, font=font)[2] <= max_width:
-            current = candidate
+    if channel_key == "finance":
+        if any(word in title_lower for word in ["bank", "svb", "collapse", "crisis"]):
+            subject = "A large, instantly recognisable bank building with a dramatic crack or a falling bank sign; keep the visual focused on one clear banking-crisis idea."
+        elif any(word in title_lower for word in ["inflation", "price", "cost", "raise", "salary", "pay"]):
+            subject = "A simple wallet or paycheck beside sharply rising price tags, with one obvious visual showing money losing purchasing power."
+        elif any(word in title_lower for word in ["stock", "ipo", "invest", "market", "share"]):
+            subject = "One bold stock-market symbol or company-building visual paired with a clear upward or downward price movement; avoid tiny chart details."
+        elif any(word in title_lower for word in ["debt", "bond", "loan", "credit"]):
+            subject = "A large debt document or loan bill with a heavy weight/chain visual, making the financial burden obvious at a glance."
         else:
-            if current:
-                lines.append(current)
-            current = word
-    if current:
-        lines.append(current)
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
-        lines[-1] = lines[-1][:22].rstrip()
-    return lines or ["WATCH NOW"]
+            subject = "Choose one large object that represents the main financial subject in the video, then show one clear consequence or conflict beside it."
+        character = "Place the permanent RYAN FINANCE stickman beside the main object, reacting to it; keep the character secondary so the finance subject remains the focal point."
+        palette = "Use the channel's dark red, black and off-white palette, with red reserved for the key warning or important detail."
+    else:
+        if any(word in title_lower for word in ["present bias", "procrast", "delay", "future"]):
+            subject = "Show the character choosing an immediately tempting reward while a larger future reward sits visibly farther away; make the choice understandable without reading."
+        elif any(word in title_lower for word in ["anxiety", "fear", "stress", "worry"]):
+            subject = "Show the psychology character facing one oversized thought cloud or simple pressure symbol, with a clear emotional expression and very few extra objects."
+        elif any(word in title_lower for word in ["habit", "motivation", "discipline", "routine"]):
+            subject = "Show one simple repeated-action metaphor, such as a small loop of steps or a habit chain, with the character taking the first step."
+        elif any(word in title_lower for word in ["relationship", "people", "social", "friend"]):
+            subject = "Show two simple characters with a clear emotional or communication cue between them; keep the interaction as the main focal point."
+        else:
+            subject = "Choose one relatable everyday situation that demonstrates the video's psychological idea, with the character clearly showing the central emotion or decision."
+        character = "Use the permanent RYAN PSYCHOLOGY hoodie character as the main subject; keep the pose and facial expression directly connected to the video's idea."
+        palette = "Keep the clean white/off-white background and black-and-white character style, using a restrained red accent only to highlight the key idea."
 
+    problems = review.get("suggestions", []) if review else ["The thumbnail could not be downloaded for technical inspection."]
+    if not problems:
+        problems = ["The basic file checks passed, but this thumbnail was flagged for a manual visual review."]
 
-def generate_branded_thumbnail(channel_key, title, source_image=None):
-    width, height = 1280, 720
-    offwhite = (248, 247, 242)
-    canvas = Image.new("RGB", (width, height), offwhite)
-    draw = ImageDraw.Draw(canvas)
-    red = (145, 20, 30) if channel_key == "finance" else (145, 35, 42)
-    black = (18, 18, 18) if channel_key == "finance" else (25, 25, 25)
-    brand = "RYAN FINANCE" if channel_key == "finance" else "RYAN PSYCHOLOGY"
-
-    draw.rectangle((0, 0, 24, height), fill=red)
-    draw.rounded_rectangle((68, 105, 520, 158), radius=12, fill=black)
-    draw.text((88, 116), brand, font=load_font(28), fill=offwhite)
-    title_text = make_short_thumbnail_text(title)
-    title_font = load_font(76)
-    lines = fit_title_lines(draw, title_text, title_font, 720, max_lines=3)
-    y = 235
-    for index, line in enumerate(lines):
-        draw.text(
-            (75, y),
-            line,
-            font=title_font,
-            fill=red if index == len(lines) - 1 else black,
-        )
-        y += 100
-
-    if source_image is not None:
-        try:
-            thumb = source_image.convert("RGB")
-            thumb.thumbnail((330, 190))
-            x0, y0 = 850, 470
-            draw.rounded_rectangle(
-                (x0 - 8, y0 - 8, x0 + 346, y0 + 206), radius=18, fill=red
-            )
-            canvas.paste(thumb, (x0, y0))
-        except Exception:
-            pass
-
-    draw_ryan_stickman(draw, 1010, 230, scale=1.0, color=black)
-    draw.rounded_rectangle((75, 625, 450, 675), radius=12, fill=red)
-    draw.text(
-        (96, 635),
-        "WATCH THE EXPLANATION",
-        font=load_font(22),
-        fill=(255, 255, 255),
-    )
-    output = BytesIO()
-    canvas.save(output, format="JPEG", quality=94, optimize=True)
-    output.seek(0)
-    return output
+    return {
+        "short_text": short_text[:34],
+        "subject": subject,
+        "character": character,
+        "palette": palette,
+        "problems": problems,
+        "layout": "Use one dominant focal point, a simple background, and large readable text of 2–4 words. Keep important elements away from the edges so they remain clear on a small mobile screen.",
+    }
 
 
 def fetch_thumbnail(url):
@@ -636,17 +537,6 @@ def scan_channel_thumbnails(channel_key):
             video["thumbnail_error"] = str(exc)
     st.session_state.thumbnail_videos[channel_key] = videos
     return videos
-
-
-def upload_thumbnail_to_youtube(channel_key, video_id, image_bytes):
-    youtube, channel_data = get_youtube_service(channel_key)
-    if not youtube or not channel_data:
-        raise RuntimeError("Channel is not connected.")
-    image_bytes.seek(0)
-    media = MediaIoBaseUpload(
-        image_bytes, mimetype="image/jpeg", resumable=False
-    )
-    youtube.thumbnails().set(videoId=video_id, media_body=media).execute()
 
 
 # --------------------------------------------------
@@ -765,16 +655,16 @@ def display_video_analysis(analysis):
 
 
 def display_thumbnail_manager(channel_key):
-    st.header("🖼️ Thumbnail Manager")
+    st.header("🖼️ Thumbnail Problem Checker")
     st.write(
-        "Scan existing YouTube thumbnails, review basic technical signals, "
-        "create a branded replacement preview, and update only after approval."
+        "Scan the latest 50 videos and show only thumbnails with detected issues. "
+        "For each flagged video, the app explains the issue and gives a written redesign idea."
     )
-    st.warning(
-        "The quality review is rule-based, not a prediction of CTR or a "
-        "semantic AI judgement. The built-in generator creates a local "
-        "branded template using the video title and RYAN-style stick figure; "
-        "it does not create photorealistic AI artwork."
+    st.info(
+        "This free checker uses basic technical image signals (resolution, aspect ratio, "
+        "brightness, contrast, sharpness and saturation). It cannot reliably judge CTR, "
+        "message clarity or visual storytelling like a human reviewer. The redesign "
+        "idea is a title-based brief, not an AI-generated thumbnail."
     )
     if not load_channel(channel_key):
         st.error(f"{CHANNELS[channel_key]} is not connected.")
@@ -787,113 +677,66 @@ def display_thumbnail_manager(channel_key):
         use_container_width=True,
     ):
         try:
-            with st.spinner(f"Loading {CHANNELS[channel_key]} thumbnails..."):
+            with st.spinner(f"Checking {CHANNELS[channel_key]} thumbnails..."):
                 scan_channel_thumbnails(channel_key)
-            st.success("Thumbnail scan completed.")
+            st.success("Scan completed.")
         except Exception as exc:
             st.error(f"Could not scan thumbnails: {exc}")
 
     videos = st.session_state.thumbnail_videos.get(channel_key, [])
     if not videos:
-        st.info("Press the scan button to load this channel's latest thumbnails.")
+        st.info("Press the scan button to check the latest 50 thumbnails.")
         return
 
-    st.caption(f"{len(videos)} videos loaded. Choose a video to create a replacement.")
+    flagged = []
     for video in videos:
-        video_id = video["id"]
         review = video.get("review")
-        with st.expander(video["title"], expanded=False):
-            st.write(f'Views: {video["views"]:,} | Published: {video["published"]}')
+        # A technical score below 80 is flagged. Failed downloads are also
+        # shown because the thumbnail could not be inspected.
+        if review is None or review.get("score", 100) < 80:
+            flagged.append(video)
+
+    if not flagged:
+        st.success(
+            f"No thumbnails in the latest {len(videos)} videos were flagged by the basic technical checks."
+        )
+        return
+
+    st.warning(f"{len(flagged)} thumbnail(s) need attention. Only these videos are shown.")
+    for index, video in enumerate(flagged, 1):
+        review = video.get("review")
+        idea = make_thumbnail_idea(channel_key, video.get("title", "Untitled video"), review)
+        with st.expander(f"{index}. {video.get('title', 'Untitled video')}", expanded=True):
+            st.write(f"Views: {video.get('views', 0):,} | Published: {video.get('published', 'Unknown')}")
             if video.get("thumbnail_url"):
                 st.image(
                     video["thumbnail_url"],
-                    caption="Current YouTube thumbnail",
+                    caption="Current thumbnail — flagged for review",
                     use_container_width=True,
                 )
             else:
-                st.warning("Current thumbnail URL was not available.")
+                st.warning("Current thumbnail image is unavailable.")
 
             if review:
                 col1, col2, col3 = st.columns(3)
-                col1.metric("Technical score", f'{review["score"]}/100')
-                col2.metric(
-                    "Resolution", f'{review["width"]} × {review["height"]}'
-                )
-                col3.metric("Contrast", f'{review["contrast"]:.1f}')
-                if review["score"] < 70:
-                    st.warning("Technical review: consider improving this thumbnail.")
-                else:
-                    st.success("No major technical issue detected by basic checks.")
-                for suggestion in review["suggestions"]:
-                    st.write(f"• {suggestion}")
+                col1.metric("Technical score", f"{review['score']}/100")
+                col2.metric("Resolution", f"{review['width']} × {review['height']}")
+                col3.metric("Contrast", f"{review['contrast']:.1f}")
+                st.markdown("**Detected problems**")
+                for problem in idea["problems"]:
+                    st.write(f"• {problem}")
             else:
-                st.info("Technical review unavailable for this thumbnail.")
+                st.error("The thumbnail could not be downloaded, so its technical quality could not be checked.")
+                for problem in idea["problems"]:
+                    st.write(f"• {problem}")
 
-            draft_key = f"{channel_key}_{video_id}"
-            if st.button(
-                "GENERATE NEW BRANDED THUMBNAIL",
-                key=f"generate_{draft_key}",
-                use_container_width=True,
-            ):
-                try:
-                    source = fetch_thumbnail(video.get("thumbnail_url"))
-                    draft = generate_branded_thumbnail(
-                        channel_key, video["title"], source
-                    )
-                    st.session_state.thumbnail_drafts[draft_key] = draft.getvalue()
-                    st.success("New thumbnail preview generated.")
-                except Exception as exc:
-                    st.error(f"Could not generate preview: {exc}")
-
-            draft_bytes = st.session_state.thumbnail_drafts.get(draft_key)
-            if draft_bytes:
-                st.markdown("### Replacement Preview")
-                st.image(
-                    draft_bytes,
-                    caption="New proposed thumbnail",
-                    use_container_width=True,
-                )
-                st.download_button(
-                    "DOWNLOAD PREVIEW",
-                    data=draft_bytes,
-                    file_name=f"{channel_key}_{video_id}_thumbnail.jpg",
-                    mime="image/jpeg",
-                    key=f"download_{draft_key}",
-                )
-                st.warning(
-                    "YouTube par change sirf neeche approval button dabane ke "
-                    "baad hoga. Preview ko pehle check kar lein."
-                )
-                approved = st.checkbox(
-                    "I reviewed this preview and approve updating this exact video.",
-                    key=f"confirm_{draft_key}",
-                )
-                if st.button(
-                    "APPROVE & UPDATE THIS VIDEO",
-                    key=f"approve_{draft_key}",
-                    type="primary",
-                    disabled=not approved,
-                    use_container_width=True,
-                ):
-                    try:
-                        with st.spinner("Uploading approved thumbnail to YouTube..."):
-                            upload_thumbnail_to_youtube(
-                                channel_key, video_id, BytesIO(draft_bytes)
-                            )
-                        st.success(
-                            "YouTube accepted the thumbnail update for this video."
-                        )
-                        del st.session_state.thumbnail_drafts[draft_key]
-                        st.session_state.thumbnail_videos[channel_key] = []
-                        st.rerun()
-                    except HttpError as exc:
-                        st.error(
-                            "YouTube could not update this thumbnail. Check YouTube "
-                            "API quota, channel permissions, and thumbnail eligibility. "
-                            f"Details: {exc}"
-                        )
-                    except Exception as exc:
-                        st.error(f"Thumbnail update failed: {exc}")
+            st.markdown("### Suggested new thumbnail design")
+            st.markdown(f"**Main visual:** {idea['subject']}")
+            st.markdown(f"**RYAN character:** {idea['character']}")
+            st.markdown(f"**Suggested thumbnail text:** `{idea['short_text']}`")
+            st.markdown(f"**Layout:** {idea['layout']}")
+            st.markdown(f"**Brand style:** {idea['palette']}")
+            st.caption("This is advice only. The app will not generate or change any YouTube thumbnail.")
 
 
 # --------------------------------------------------
@@ -990,10 +833,7 @@ elif section == "Video Performance Analysis":
 elif section == "Warnings & Approvals":
     st.header("⚠️ Warnings & Approvals")
     st.warning("No YouTube changes will be made without your explicit approval.")
-    st.info(
-        "Recommendations are advisory. Thumbnail changes require a separate "
-        "video-specific approval in Thumbnail Manager."
-    )
+    st.info("Thumbnail Manager only reports flagged videos and written redesign ideas. It does not generate or update thumbnails.")
 
 elif section == "Thumbnail Manager":
     st.header("🖼️ Thumbnail Manager")
