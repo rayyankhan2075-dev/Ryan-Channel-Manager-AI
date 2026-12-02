@@ -102,32 +102,27 @@ def verify_state(state):
             CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
         ).hexdigest()
 
-        if not hmac.compare_digest(signature, expected):
-            return None, None
-
-        return channel_key, derive_code_verifier(channel_key, nonce)
-
-    except (ValueError, AttributeError):
-        return None, None
-
-
+        
 def start_connection(channel_key):
     state = create_state(channel_key)
     _, nonce, _ = state.split(".", 2)
-verifier = derive_code_verifier(channel_key, nonce)
-flow = Flow.from_client_config(
-CLIENT_CONFIG, scopes=SCOPES, code_verifier=verifier
-)
-flow.redirect_uri = REDIRECT_URI
-auth_url, _ = flow.authorization_url(
-access_type="offline",
-prompt="consent",
+    verifier = derive_code_verifier(channel_key, nonce)
 
-def save_refresh_token(channel_key, refresh_token):
-    existing = (
-        supabase.table("youtube_connections")
-        .select("refresh_token")
-        .eq("channel_key", channel_key)
+    flow = Flow.from_client_config(
+        CLIENT_CONFIG,
+        scopes=SCOPES,
+        code_verifier=verifier
+    )
+    flow.redirect_uri = REDIRECT_URI
+
+    auth_url, _ = flow.authorization_url(
+        access_type="offline",
+        prompt="consent",
+        include_granted_scopes="true",
+        state=state,
+    )
+
+    return auth_url
         .execute()
     )
 
