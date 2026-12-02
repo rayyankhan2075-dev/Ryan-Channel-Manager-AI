@@ -400,6 +400,7 @@ def analyze_thumbnail_image(image):
     return {
         "width": width, "height": height, "brightness": brightness,
         "contrast": contrast, "sharpness": sharpness, "saturation": saturation,
+        "extracted_text": extracted_text,
         "score": max(0, score), "suggestions": suggestions,
     }
 
