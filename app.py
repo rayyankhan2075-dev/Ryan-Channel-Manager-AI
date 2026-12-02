@@ -2,7 +2,7 @@ import hashlib
 import hmac
 import re
 import secrets
-from datetime import date
+from datetime import date, timedelta
 from io import BytesIO
 
 import requests
@@ -27,7 +27,10 @@ st.set_page_config(
 st.title("🎯 RYAN CHANNEL MANAGER AI")
 st.caption("Two-Channel YouTube Management Studio")
 
-SCOPES = ["https://www.googleapis.com/auth/youtube"]
+SCOPES = [
+    "https://www.googleapis.com/auth/youtube",
+    "https://www.googleapis.com/auth/yt-analytics.readonly",
+]
 REDIRECT_URI = "https://ryan-channel-manager-ai-q6sghqxsz8rphfendtngkz.streamlit.app/"
 CHANNELS = {
     "finance": "RYAN FINANCE",
@@ -66,6 +69,7 @@ for key, default in {
     "video_analysis_results": {},
     "thumbnail_videos": {},
     "thumbnail_drafts": {},
+    "thumbnail_analytics_errors": {},
 }.items():
     if key not in st.session_state:
         st.session_state[key] = default
@@ -522,12 +526,76 @@ def fetch_thumbnail(url):
     return Image.open(BytesIO(response.content)).convert("RGB")
 
 
+
+def get_video_analytics(channel_key, days=28):
+    """Fetch read-only video-level YouTube Analytics for the recent period."""
+    channel_data = load_channel(channel_key)
+    if not channel_data:
+        raise RuntimeError("Channel is not connected.")
+    credentials = channel_data["credentials"]
+    if credentials.expired and credentials.refresh_token:
+        credentials.refresh(Request())
+    analytics = build("youtubeAnalytics", "v2", credentials=credentials)
+    end_date = date.today()
+    start_date = end_date - timedelta(days=days)
+    response = analytics.reports().query(
+        ids="channel==MINE",
+        startDate=start_date.isoformat(),
+        endDate=end_date.isoformat(),
+        metrics=(
+            "views,estimatedMinutesWatched,averageViewDuration,"
+            "impressions,impressionsClickThroughRate"
+        ),
+        dimensions="video",
+        sort="-impressions",
+        maxResults=200,
+    ).execute()
+
+    headers = [item.get("name") for item in response.get("columnHeaders", [])]
+    result = {}
+    for row in response.get("rows", []):
+        values = dict(zip(headers, row))
+        video_id = values.get("video")
+        if not video_id:
+            continue
+        result[video_id] = {
+            "views_28d": int(values.get("views", 0) or 0),
+            "watch_minutes_28d": float(values.get("estimatedMinutesWatched", 0) or 0),
+            "avg_view_duration": float(values.get("averageViewDuration", 0) or 0),
+            "impressions_28d": int(values.get("impressions", 0) or 0),
+            "ctr_28d": float(values.get("impressionsClickThroughRate", 0) or 0),
+        }
+    return result, start_date.isoformat(), end_date.isoformat()
+
+
 def scan_channel_thumbnails(channel_key):
     youtube, channel_data = get_youtube_service(channel_key)
     if not youtube or not channel_data:
         raise RuntimeError("Channel is not connected.")
 
     videos = get_latest_videos(youtube, channel_data, limit=50)
+
+    # Analytics is optional for the technical scan. If the new permission has
+    # not yet been granted, keep the scan usable and show a reconnect message.
+    analytics_by_video = {}
+    try:
+        analytics_by_video, analytics_start, analytics_end = get_video_analytics(
+            channel_key, days=28
+        )
+        st.session_state.thumbnail_analytics_errors.pop(channel_key, None)
+    except Exception as exc:
+        st.session_state.thumbnail_analytics_errors[channel_key] = str(exc)
+        analytics_start = (date.today() - timedelta(days=28)).isoformat()
+        analytics_end = date.today().isoformat()
+
+    ctr_values = [
+        item["ctr_28d"]
+        for item in analytics_by_video.values()
+        if item["impressions_28d"] >= 300
+    ]
+    ctr_values.sort()
+    median_ctr = ctr_values[len(ctr_values) // 2] if ctr_values else None
+
     for video in videos:
         try:
             image = fetch_thumbnail(video.get("thumbnail_url"))
@@ -535,6 +603,17 @@ def scan_channel_thumbnails(channel_key):
         except Exception as exc:
             video["review"] = None
             video["thumbnail_error"] = str(exc)
+        video["analytics"] = analytics_by_video.get(video["id"])
+        video["median_channel_ctr"] = median_ctr
+        video["analytics_period"] = f"{analytics_start} to {analytics_end}"
+        analytics = video.get("analytics")
+        video["low_ctr_flag"] = bool(
+            analytics
+            and analytics["impressions_28d"] >= 300
+            and median_ctr is not None
+            and median_ctr > 0
+            and analytics["ctr_28d"] < median_ctr * 0.75
+        )
     st.session_state.thumbnail_videos[channel_key] = videos
     return videos
 
@@ -661,10 +740,10 @@ def display_thumbnail_manager(channel_key):
         "For each flagged video, the app explains the issue and gives a written redesign idea."
     )
     st.info(
-        "This free checker uses basic technical image signals (resolution, aspect ratio, "
-        "brightness, contrast, sharpness and saturation). It cannot reliably judge CTR, "
-        "message clarity or visual storytelling like a human reviewer. The redesign "
-        "idea is a title-based brief, not an AI-generated thumbnail."
+        "The checker combines basic image-quality checks with the last 28 days of "
+        "YouTube Analytics (impressions, CTR, views and watch time). Low CTR can mean "
+        "the title/thumbnail combination is underperforming; it does not prove the "
+        "thumbnail alone caused low views."
     )
     if not load_channel(channel_key):
         st.error(f"{CHANNELS[channel_key]} is not connected.")
@@ -688,18 +767,36 @@ def display_thumbnail_manager(channel_key):
         st.info("Press the scan button to check the latest 50 thumbnails.")
         return
 
+    analytics_error = st.session_state.thumbnail_analytics_errors.get(channel_key)
+    if analytics_error:
+        st.warning(
+            "YouTube Analytics permission is not active yet. Reconnect this channel "
+            "using the Google button in Settings & Connections, approve the Analytics "
+            "read-only permission, then scan again."
+        )
+        with st.expander("Analytics connection details"):
+            st.code(analytics_error)
+
     flagged = []
     for video in videos:
         review = video.get("review")
-        # A technical score below 80 is flagged. Failed downloads are also
-        # shown because the thumbnail could not be inspected.
-        if review is None or review.get("score", 100) < 80:
+        if (
+            review is None
+            or review.get("score", 100) < 80
+            or video.get("low_ctr_flag", False)
+        ):
             flagged.append(video)
 
     if not flagged:
-        st.success(
-            f"No thumbnails in the latest {len(videos)} videos were flagged by the basic technical checks."
-        )
+        if analytics_error:
+            st.info(
+                "No technical thumbnail issues were detected. CTR-based review is "
+                "not available until Analytics permission is granted."
+            )
+        else:
+            st.success(
+                f"No thumbnail or low-CTR warning was detected in the latest {len(videos)} videos for the last 28 days."
+            )
         return
 
     st.warning(f"{len(flagged)} thumbnail(s) need attention. Only these videos are shown.")
@@ -707,7 +804,28 @@ def display_thumbnail_manager(channel_key):
         review = video.get("review")
         idea = make_thumbnail_idea(channel_key, video.get("title", "Untitled video"), review)
         with st.expander(f"{index}. {video.get('title', 'Untitled video')}", expanded=True):
-            st.write(f"Views: {video.get('views', 0):,} | Published: {video.get('published', 'Unknown')}")
+            st.write(f"Lifetime views: {video.get('views', 0):,} | Published: {video.get('published', 'Unknown')}")
+            analytics = video.get("analytics")
+            if analytics:
+                a1, a2, a3, a4, a5 = st.columns(5)
+                a1.metric("28-day impressions", f"{analytics['impressions_28d']:,}")
+                a2.metric("28-day CTR", f"{analytics['ctr_28d']:.2f}%")
+                a3.metric("28-day views", f"{analytics['views_28d']:,}")
+                a4.metric("Watch time", f"{analytics['watch_minutes_28d']:.1f} min")
+                duration_seconds = int(analytics["avg_view_duration"])
+                duration_text = f"{duration_seconds // 60}:{duration_seconds % 60:02d}"
+                a5.metric("Avg view duration", duration_text)
+                st.caption(
+                    f"Analytics period: {video.get('analytics_period', 'last 28 days')}. "
+                    "CTR is for the title + thumbnail together, not the thumbnail alone."
+                )
+                if video.get("low_ctr_flag"):
+                    st.warning(
+                        "CTR is at least 25% below the median CTR of videos with "
+                        "300+ impressions on this channel. Review the thumbnail and title together."
+                    )
+            elif not analytics_error:
+                st.caption("No video-level Analytics row was returned for this video in the selected period.")
             if video.get("thumbnail_url"):
                 st.image(
                     video["thumbnail_url"],
@@ -729,6 +847,18 @@ def display_thumbnail_manager(channel_key):
                 st.error("The thumbnail could not be downloaded, so its technical quality could not be checked.")
                 for problem in idea["problems"]:
                     st.write(f"• {problem}")
+
+            if video.get("low_ctr_flag"):
+                idea["problems"].append(
+                    "Recent impressions CTR is materially below this channel's median. "
+                    "This is a title-and-thumbnail packaging warning, not proof that the thumbnail alone caused low views."
+                )
+                st.markdown("**Performance diagnosis**")
+                st.write(
+                    "The video is receiving impressions but fewer viewers are clicking "
+                    "than comparable channel videos. Test a clearer single visual idea, "
+                    "stronger subject separation and 2–4 large words; also review the title."
+                )
 
             st.markdown("### Suggested new thumbnail design")
             st.markdown(f"**Main visual:** {idea['subject']}")
