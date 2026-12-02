@@ -731,6 +731,41 @@ def display_thumbnail_manager(channel_key):
                 st.markdown("**Detected problems**")
                 for problem in idea["problems"]:
                     st.write(f"• {problem}")
+                                ai_review = video.get("ai_review", {})
+
+            if ai_review.get("status") == "ok":
+                st.markdown("### Gemini AI Visual Analysis")
+                st.write("**Verdict:**", ai_review.get("verdict", "Not available"))
+                st.write("**AI Score:**", ai_review.get("score", "N/A"), "/100")
+
+                st.markdown("**AI detected issues**")
+                for issue in ai_review.get("issues", []):
+                    st.write(f"• {issue}")
+
+                st.markdown("**What works well**")
+                for strength in ai_review.get("strengths", []):
+                    st.write(f"• {strength}")
+
+                st.write(
+                    "**Mobile text readability:**",
+                    ai_review.get("text_readability", "Not available")
+                )
+                st.write(
+                    "**Title and thumbnail match:**",
+                    ai_review.get("title_match", "Not available")
+                )
+
+                st.markdown("**AI redesign suggestions**")
+                for suggestion in ai_review.get("redesign", []):
+                    st.write(f"• {suggestion}")
+
+            elif ai_review.get("status") == "error":
+                st.warning(
+                    "Gemini AI review failed: "
+                    + ai_review.get("message", "Unknown error")
+                )
+            else:
+                st.caption("Gemini AI review was not run for this thumbnail.")
             else:
                 st.warning("Thumbnail image could not be inspected.")
 
