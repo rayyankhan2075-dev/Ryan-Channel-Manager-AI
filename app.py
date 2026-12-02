@@ -353,6 +353,28 @@ def analyze_thumbnail_image(image):
     sharpness = ImageStat.Stat(gray.filter(ImageFilter.FIND_EDGES)).mean[0]
     saturation = ImageStat.Stat(image.convert("HSV")).mean[1]
     score, suggestions = 100, []
+        try:
+        extracted_text = pytesseract.image_to_string(image).strip()
+        word_count = len(extracted_text.split())
+
+        if word_count > 8:
+            score -= 10
+            suggestions.append(
+                f"Thumbnail text may be crowded ({word_count} words). "
+                "Consider using fewer, stronger words."
+            )
+        elif 1 <= word_count <= 8:
+            suggestions.append(
+                f"OCR detected {word_count} words. Check that the text is large and readable."
+            )
+        else:
+            suggestions.append(
+                "No text detected. An image-led thumbnail can still work well."
+            )
+
+    except Exception:
+        extracted_text = ""
+        suggestions.append("Text readability could not be checked.")
     if width < 1280 or height < 720:
         score -= 20
         suggestions.append("Resolution is below 1280 × 720.")
