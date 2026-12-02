@@ -583,10 +583,10 @@ def scan_channel_thumbnails(channel_key):
     if not yt or not data:
         raise RuntimeError("Channel is not connected.")
 
-    videos = get_latest_videos(yt, data, 50)
+    videos = get_latest_videos(yt, data)
     results = []
 
-    for index, video in enumerate(videos):
+    for video in videos:
         thumbnail_url = video.get("thumbnail_url")
         review = None
         ai_review = {"status": "not_checked"}
@@ -609,10 +609,6 @@ def scan_channel_thumbnails(channel_key):
                             "status": "error",
                             "message": str(exc)
                         }
-                            ai_review = {
-                                "status": "error",
-                                "message": str(exc)
-                            }
 
             except Exception:
                 review = None
@@ -703,142 +699,146 @@ def make_thumbnail_idea(channel_key, title, review):
             "strong separation and generous empty space."
         ),
     }
-
-
+    
 def display_thumbnail_manager(channel_key):
-    st.header("🖼️ Thumbnail Manager")
+    st.header("🖼️ Thumbnail Problem Report")
+    st.caption(
+        "Scans all channel videos and displays only thumbnails "
+        "that need improvement."
+    )
 
     if not load_channel(channel_key):
         st.error(f"{CHANNELS[channel_key]} is not connected.")
         return
 
-    videos = st.session_state.thumbnail_videos.get(channel_key, [])
-
     if st.button(
-        f"SCAN LATEST 50 — {CHANNELS[channel_key]}",
+        f"SCAN ALL VIDEOS — {CHANNELS[channel_key]}",
         key=f"scan_{channel_key}"
     ):
         try:
-            with st.spinner("Scanning thumbnails..."):
+            with st.spinner(
+                "Scanning all channel videos and reviewing thumbnails..."
+            ):
                 scan_channel_thumbnails(channel_key)
-            st.success("Scan completed.")
+
+            st.success("All available videos have been scanned.")
             st.rerun()
+
         except Exception as exc:
             st.error(f"Scan failed: {exc}")
+            return
+
+    videos = st.session_state.thumbnail_videos.get(channel_key, [])
 
     if not videos:
-        st.info("No thumbnail scan results yet. Click Scan Latest 50.")
+        st.info("Click SCAN ALL VIDEOS to begin.")
         return
 
     flagged = []
 
     for video in videos:
-        review = video.get("review")
-        if review is None or review.get("score", 100) < 80:
+        review = video.get("review") or {}
+        ai = video.get("ai_review") or {}
+
+        technical_score = review.get("score", 100)
+        ai_score = ai.get("score", 100)
+
+        issues = ai.get("issues", [])
+
+        if (
+            technical_score < 80
+            or (
+                ai.get("status") == "ok"
+                and (
+                    ai_score < 75
+                    or len(issues) > 0
+                )
+            )
+        ):
             flagged.append(video)
 
+    st.caption(f"Total videos scanned: {len(videos)}")
+    st.warning(f"{len(flagged)} thumbnails need attention.")
+
     if not flagged:
-        st.success("No technical thumbnail problems detected.")
-        st.caption(
-            "This basic check cannot guarantee strong design or high CTR."
-        )
+        st.success("No thumbnail problems detected.")
         return
 
-    st.warning(f"{len(flagged)} thumbnails need review.")
-    ai_checked = sum(
-        1 for video in videos
-        if video.get("ai_review", {}).get("status") == "ok"
-    )
-    st.caption(
-        f"Gemini AI reviewed {ai_checked} thumbnails. "
-        "AI review is limited to the latest 5 per scan."
-    )
     for index, video in enumerate(flagged, 1):
-        review = video.get("review")
-        idea = make_thumbnail_idea(
-            channel_key,
-            video.get("title", "Untitled video"),
-            review,
-        )
+        ai = video.get("ai_review") or {}
+        review = video.get("review") or {}
 
         with st.expander(
             f'{index}. {video.get("title", "Untitled video")}',
-            expanded=True,
+            expanded=True
         ):
-            st.write(f'Views: {video.get("views", 0):,}')
+            st.write("**Video title:**", video.get("title", "Untitled"))
 
             if video.get("thumbnail_url"):
                 st.image(
                     video["thumbnail_url"],
-                    caption="Current thumbnail",
-                    use_container_width=True,
+                    caption="Existing thumbnail",
+                    use_container_width=True
                 )
 
+            st.write(
+                "**Views:**",
+                f'{video.get("views", 0):,}'
+            )
+
             if review:
-                st.metric("Technical score", f'{review["score"]}/100')
-                st.markdown("**Detected problems**")
-                for problem in idea["problems"]:
-                    st.write(f"• {problem}")
-                                            ai_review = video.get("ai_review", {})
+                st.write(
+                    "**Technical score:**",
+                    f'{review.get("score", "N/A")}/100'
+                )
 
-            if ai_review.get("status") == "ok":
-                st.markdown("### Gemini AI Visual Analysis")
-                st.write("**Verdict:**", ai_review.get("verdict", "Not available"))
-                st.write("**AI Score:**", ai_review.get("score", "N/A"), "/100")
+            if ai.get("status") == "ok":
+                st.write(
+                    "**Gemini AI score:**",
+                    f'{ai.get("score", "N/A")}/100'
+                )
 
-                st.markdown("**AI detected issues**")
-                for issue in ai_review.get("issues", []):
+                st.markdown("### Problems detected")
+
+                for issue in ai.get("issues", []):
                     st.write(f"• {issue}")
 
-                st.markdown("**What works well**")
-                for strength in ai_review.get("strengths", []):
+                st.markdown("### What should be improved?")
+
+                for strength in ai.get("strengths", []):
                     st.write(f"• {strength}")
 
                 st.write(
-                    "**Mobile text readability:**",
-                    ai_review.get("text_readability", "Not available")
+                    "**Mobile readability:**",
+                    ai.get("text_readability", "Not available")
                 )
+
                 st.write(
-                    "**Title and thumbnail match:**",
-                    ai_review.get("title_match", "Not available")
+                    "**Title-thumbnail match:**",
+                    ai.get("title_match", "Not available")
                 )
 
-                st.markdown("**AI redesign suggestions**")
-                for suggestion in ai_review.get("redesign", []):
-                    st.write(f"• {suggestion}")
-                                elif ai_review.get("status") == "error":
+                st.markdown("### Detailed new thumbnail idea")
+
+                suggestions = ai.get("redesign", [])
+
+                if suggestions:
+                    for suggestion in suggestions:
+                        st.write(f"• {suggestion}")
+                else:
+                    st.info(
+                        "No detailed redesign suggestions were returned."
+                    )
+
+            elif ai.get("status") == "error":
                 st.warning(
-                    "Gemini AI review failed: "
-                    + ai_review.get("message", "Unknown error")
+                    "Gemini review failed: "
+                    + ai.get("message", "Unknown error")
                 )
-            else:
-                st.caption("Gemini AI review was not run for this thumbnail.")
-
-            elif ai_review.get("status") == "error":
-                st.warning(
-                    "Gemini AI review failed: "
-                    + ai_review.get("message", "Unknown error")
-                )
-            else:
-                st.caption("Gemini AI review was not run for this thumbnail.")
-            else:
-                st.warning("Thumbnail image could not be inspected.")
-
-            st.markdown("### Suggested redesign idea")
-            st.write("**Main visual:**", idea["subject"])
-            st.write("**RYAN character:**", idea["character"])
-            st.write("**Suggested text:**", idea["short_text"])
-            st.write("**Brand style:**", idea["palette"])
-            st.write("**Layout:**", idea["layout"])
-
-            st.markdown("**Text detected in current thumbnail:**")
-            if idea["extracted_text"]:
-                st.write(idea["extracted_text"])
-            else:
-                st.caption("No readable text detected by OCR.")
 
             st.caption(
-                "Advice only. This app does not generate or change YouTube thumbnails."
+                "Advice only. No thumbnail generation, approval "
+                "or automatic YouTube changes."
             )
 # YOUTUBE ANALYTICS API: SUPPORTED METRICS ONLY
 # ==================================================
