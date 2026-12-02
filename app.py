@@ -598,14 +598,17 @@ def scan_channel_thumbnails(channel_key):
                 if image:
                     review = analyze_thumbnail_image(image)
 
-                    if index < 5:
-                        try:
-                            ai_review = analyze_thumbnail_with_gemini(
-                                image,
-                                video.get("title", "Untitled video"),
-                                channel_key
-                            )
-                        except Exception as exc:
+                    try:
+                        ai_review = analyze_thumbnail_with_gemini(
+                            image,
+                            video.get("title", "Untitled video"),
+                            channel_key
+                        )
+                    except Exception as exc:
+                        ai_review = {
+                            "status": "error",
+                            "message": str(exc)
+                        }
                             ai_review = {
                                 "status": "error",
                                 "message": str(exc)
