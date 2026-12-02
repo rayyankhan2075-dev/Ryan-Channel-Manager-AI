@@ -27,9 +27,7 @@ st.caption("Two-Channel YouTube Management Studio")
 # CONFIGURATION
 # --------------------------------------------------
 
-SCOPES = [
-    "https://www.googleapis.com/auth/youtube"
-]
+SCOPES = ["https://www.googleapis.com/auth/youtube"]
 
 REDIRECT_URI = (
     "https://ryan-channel-manager-ai-q6sghqxsz8rphfendtngkz.streamlit.app/"
@@ -68,6 +66,9 @@ if "connected_channels" not in st.session_state:
 
 if "audit_results" not in st.session_state:
     st.session_state.audit_results = {}
+
+if "video_analysis_results" not in st.session_state:
+    st.session_state.video_analysis_results = {}
 
 
 # --------------------------------------------------
@@ -156,7 +157,7 @@ def start_connection(channel_key):
 
 
 # --------------------------------------------------
-# SAVE REFRESH TOKEN TO SUPABASE
+# SAVE REFRESH TOKEN
 # --------------------------------------------------
 
 def save_refresh_token(channel_key, refresh_token):
@@ -193,7 +194,7 @@ def save_refresh_token(channel_key, refresh_token):
 
 
 # --------------------------------------------------
-# LOAD SAVED CHANNEL FROM SUPABASE
+# LOAD SAVED CHANNEL
 # --------------------------------------------------
 
 def load_channel(channel_key):
@@ -333,7 +334,7 @@ elif code and returned_state:
 
 
 # --------------------------------------------------
-# GET YOUTUBE SERVICE
+# YOUTUBE SERVICE
 # --------------------------------------------------
 
 def get_youtube_service(channel_key):
@@ -354,6 +355,76 @@ def get_youtube_service(channel_key):
     )
 
     return youtube, data
+
+
+# --------------------------------------------------
+# GET LATEST VIDEOS
+# --------------------------------------------------
+
+def get_latest_videos(youtube, channel_data, limit=50):
+    channel = channel_data["info"]
+
+    uploads_playlist = (
+        channel.get("contentDetails", {})
+        .get("relatedPlaylists", {})
+        .get("uploads")
+    )
+
+    if not uploads_playlist:
+        return []
+
+    playlist_result = youtube.playlistItems().list(
+        part="snippet",
+        playlistId=uploads_playlist,
+        maxResults=min(limit, 50)
+    ).execute()
+
+    video_ids = []
+
+    for item in playlist_result.get("items", []):
+        video_id = (
+            item.get("snippet", {})
+            .get("resourceId", {})
+            .get("videoId")
+        )
+
+        if video_id:
+            video_ids.append(video_id)
+
+    if not video_ids:
+        return []
+
+    videos_result = youtube.videos().list(
+        part="snippet,statistics",
+        id=",".join(video_ids)
+    ).execute()
+
+    videos = []
+
+    for video in videos_result.get("items", []):
+        snippet = video.get("snippet", {})
+        stats = video.get("statistics", {})
+
+        views = int(stats.get("viewCount", 0))
+        likes = int(stats.get("likeCount", 0))
+        comments = int(stats.get("commentCount", 0))
+
+        engagement = (
+            ((likes + comments) / views) * 100
+            if views > 0 else 0
+        )
+
+        videos.append({
+            "id": video.get("id"),
+            "title": snippet.get("title", "Untitled video"),
+            "views": views,
+            "likes": likes,
+            "comments": comments,
+            "engagement": engagement,
+            "published": snippet.get("publishedAt", "")
+        })
+
+    return videos
 
 
 # --------------------------------------------------
@@ -400,7 +471,7 @@ def save_daily_audit(channel_key, audit_data):
 
 
 # --------------------------------------------------
-# RUN CHANNEL AUDIT
+# RUN DAILY CHANNEL AUDIT
 # --------------------------------------------------
 
 def run_channel_audit(channel_key):
@@ -409,70 +480,28 @@ def run_channel_audit(channel_key):
     if not youtube or not channel_data:
         raise Exception("Channel is not connected.")
 
-    channel_info = youtube.channels().list(
+    channel_result = youtube.channels().list(
         part="snippet,statistics,contentDetails",
         mine=True
     ).execute()
 
-    if not channel_info.get("items"):
+    if not channel_result.get("items"):
         raise Exception("YouTube channel information not found.")
 
-    channel = channel_info["items"][0]
+    channel = channel_result["items"][0]
     stats = channel.get("statistics", {})
-    details = channel.get("contentDetails", {})
 
     subscribers = int(stats.get("subscriberCount", 0))
     total_views = int(stats.get("viewCount", 0))
     video_count = int(stats.get("videoCount", 0))
 
-    uploads_playlist = (
-        details.get("relatedPlaylists", {}).get("uploads")
+    videos = get_latest_videos(
+        youtube,
+        {"info": channel},
+        limit=5
     )
 
-    recent_videos = []
-
-    if uploads_playlist:
-        playlist_result = youtube.playlistItems().list(
-            part="snippet",
-            playlistId=uploads_playlist,
-            maxResults=5
-        ).execute()
-
-        video_ids = []
-
-        for item in playlist_result.get("items", []):
-            video_id = item.get(
-                "snippet", {}
-            ).get(
-                "resourceId", {}
-            ).get("videoId")
-
-            if video_id:
-                video_ids.append(video_id)
-
-        if video_ids:
-            videos_result = youtube.videos().list(
-                part="snippet,statistics",
-                id=",".join(video_ids)
-            ).execute()
-
-            for video in videos_result.get("items", []):
-                video_stats = video.get("statistics", {})
-
-                recent_videos.append({
-                    "title": video.get(
-                        "snippet", {}
-                    ).get("title", "Untitled video"),
-                    "views": int(video_stats.get("viewCount", 0)),
-                    "likes": int(video_stats.get("likeCount", 0)),
-                    "comments": int(video_stats.get("commentCount", 0)),
-                    "published": video.get(
-                        "snippet", {}
-                    ).get("publishedAt", "")
-                })
-
     today = date.today().isoformat()
-
     previous = get_previous_audit(channel_key, today)
 
     audit_data = {
@@ -482,7 +511,7 @@ def run_channel_audit(channel_key):
         "subscribers": subscribers,
         "total_views": total_views,
         "video_count": video_count,
-        "recent_videos": recent_videos,
+        "recent_videos": videos,
         "previous": previous,
         "audit_date": today
     }
@@ -490,6 +519,81 @@ def run_channel_audit(channel_key):
     save_daily_audit(channel_key, audit_data)
 
     return audit_data
+
+
+# --------------------------------------------------
+# RUN VIDEO PERFORMANCE ANALYSIS
+# --------------------------------------------------
+
+def run_video_analysis(channel_key):
+    youtube, channel_data = get_youtube_service(channel_key)
+
+    if not youtube or not channel_data:
+        raise Exception("Channel is not connected.")
+
+    videos = get_latest_videos(
+        youtube,
+        channel_data,
+        limit=50
+    )
+
+    if not videos:
+        raise Exception("No public videos found for analysis.")
+
+    view_values = [video["views"] for video in videos]
+    average_views = sum(view_values) / len(view_values)
+
+    sorted_by_views = sorted(
+        videos,
+        key=lambda item: item["views"],
+        reverse=True
+    )
+
+    sorted_by_engagement = sorted(
+        videos,
+        key=lambda item: item["engagement"],
+        reverse=True
+    )
+
+    for video in videos:
+        if average_views > 0:
+            ratio = video["views"] / average_views
+
+            if ratio >= 1.25:
+                video["performance"] = "Above channel average"
+                video["recommendation"] = (
+                    "Study this video's topic, title and format "
+                    "to identify what may have worked."
+                )
+
+            elif ratio <= 0.50:
+                video["performance"] = "Below channel average"
+                video["recommendation"] = (
+                    "Review topic demand, title clarity and "
+                    "thumbnail relevance before considering changes."
+                )
+
+            else:
+                video["performance"] = "Near channel average"
+                video["recommendation"] = (
+                    "Monitor performance and compare with similar videos."
+                )
+
+        else:
+            video["performance"] = "Not enough view data"
+            video["recommendation"] = (
+                "Collect more views before drawing conclusions."
+            )
+
+    return {
+        "channel_name": CHANNELS[channel_key],
+        "videos": videos,
+        "average_views": average_views,
+        "top_views": sorted_by_views[:5],
+        "top_engagement": sorted_by_engagement[:5],
+        "video_count_analyzed": len(videos),
+        "analysis_date": date.today().isoformat()
+    }
 
 
 # --------------------------------------------------
@@ -551,7 +655,7 @@ def connect_button(channel_key):
 
 
 # --------------------------------------------------
-# AUDIT DISPLAY
+# DISPLAY DAILY AUDIT
 # --------------------------------------------------
 
 def display_audit(channel_key, audit):
@@ -559,20 +663,9 @@ def display_audit(channel_key, audit):
 
     col1, col2, col3 = st.columns(3)
 
-    col1.metric(
-        "Subscribers",
-        f'{audit["subscribers"]:,}'
-    )
-
-    col2.metric(
-        "Total Views",
-        f'{audit["total_views"]:,}'
-    )
-
-    col3.metric(
-        "Total Videos",
-        f'{audit["video_count"]:,}'
-    )
+    col1.metric("Subscribers", f'{audit["subscribers"]:,}')
+    col2.metric("Total Views", f'{audit["total_views"]:,}')
+    col3.metric("Total Videos", f'{audit["video_count"]:,}')
 
     previous = audit.get("previous")
 
@@ -582,13 +675,20 @@ def display_audit(channel_key, audit):
             f'{previous["audit_date"]}'
         )
 
-        old_subs = int(previous.get("subscribers", 0))
-        old_views = int(previous.get("total_views", 0))
-        old_videos = int(previous.get("video_count", 0))
+        sub_change = (
+            audit["subscribers"] -
+            int(previous.get("subscribers", 0))
+        )
 
-        sub_change = audit["subscribers"] - old_subs
-        view_change = audit["total_views"] - old_views
-        video_change = audit["video_count"] - old_videos
+        view_change = (
+            audit["total_views"] -
+            int(previous.get("total_views", 0))
+        )
+
+        video_change = (
+            audit["video_count"] -
+            int(previous.get("video_count", 0))
+        )
 
         c1, c2, c3 = st.columns(3)
 
@@ -597,19 +697,10 @@ def display_audit(channel_key, audit):
         c3.metric("Video Change", f"{video_change:+,}")
 
         if sub_change < 0:
-            st.warning(
-                "Subscriber count decreased since the previous audit."
-            )
+            st.warning("Subscriber count decreased.")
 
         if view_change < 0:
-            st.warning(
-                "Total view count decreased. Check YouTube analytics."
-            )
-
-        if sub_change == 0 and view_change == 0:
-            st.info(
-                "No change detected in subscribers or total views."
-            )
+            st.warning("Total view count decreased.")
 
     else:
         st.info(
@@ -619,24 +710,97 @@ def display_audit(channel_key, audit):
 
     st.markdown("**Recent 5 Videos**")
 
-    if audit["recent_videos"]:
-        for index, video in enumerate(
-            audit["recent_videos"],
-            start=1
-        ):
-            with st.expander(
-                f'{index}. {video["title"]}'
-            ):
-                st.write(f'Views: {video["views"]:,}')
-                st.write(f'Likes: {video["likes"]:,}')
-                st.write(f'Comments: {video["comments"]:,}')
-                st.caption(
-                    f'Published: {video["published"]}'
-                )
-    else:
-        st.info("No recent videos found.")
+    for index, video in enumerate(
+        audit["recent_videos"],
+        start=1
+    ):
+        with st.expander(f'{index}. {video["title"]}'):
+            st.write(f'Views: {video["views"]:,}')
+            st.write(f'Likes: {video["likes"]:,}')
+            st.write(f'Comments: {video["comments"]:,}')
+            st.write(f'Engagement: {video["engagement"]:.2f}%')
+            st.caption(f'Published: {video["published"]}')
 
     st.caption(f'Audit date: {audit["audit_date"]}')
+
+
+# --------------------------------------------------
+# DISPLAY VIDEO PERFORMANCE ANALYSIS
+# --------------------------------------------------
+
+def display_video_analysis(analysis):
+    st.subheader(analysis["channel_name"])
+
+    st.caption(
+        f'Analysis date: {analysis["analysis_date"]} '
+        f'| Videos analyzed: {analysis["video_count_analyzed"]}'
+    )
+
+    col1, col2 = st.columns(2)
+
+    col1.metric(
+        "Average Views",
+        f'{analysis["average_views"]:,.0f}'
+    )
+
+    col2.metric(
+        "Videos Analyzed",
+        analysis["video_count_analyzed"]
+    )
+
+    st.info(
+        "Comparisons use the average lifetime views of the latest "
+        "videos analyzed. They do not measure daily view growth."
+    )
+
+    st.markdown("### 🏆 Top 5 Videos by Views")
+
+    for index, video in enumerate(
+        analysis["top_views"],
+        start=1
+    ):
+        with st.expander(f'{index}. {video["title"]}'):
+            st.write(f'Views: {video["views"]:,}')
+            st.write(f'Likes: {video["likes"]:,}')
+            st.write(f'Comments: {video["comments"]:,}')
+            st.write(f'Engagement rate: {video["engagement"]:.2f}%')
+
+    st.markdown("### ❤️ Top 5 by Engagement Rate")
+
+    for index, video in enumerate(
+        analysis["top_engagement"],
+        start=1
+    ):
+        with st.expander(f'{index}. {video["title"]}'):
+            st.write(f'Engagement rate: {video["engagement"]:.2f}%')
+            st.write(f'Views: {video["views"]:,}')
+            st.write(f'Likes: {video["likes"]:,}')
+            st.write(f'Comments: {video["comments"]:,}')
+
+    st.markdown("### 🔍 All Video Performance Results")
+
+    for index, video in enumerate(analysis["videos"], start=1):
+        with st.expander(f'{index}. {video["title"]}'):
+            st.write(f'Views: {video["views"]:,}')
+            st.write(f'Likes: {video["likes"]:,}')
+            st.write(f'Comments: {video["comments"]:,}')
+            st.write(
+                f'Engagement rate: {video["engagement"]:.2f}%'
+            )
+
+            if video["performance"] == "Above channel average":
+                st.success(video["performance"])
+
+            elif video["performance"] == "Below channel average":
+                st.warning(video["performance"])
+
+            else:
+                st.info(video["performance"])
+
+            st.write("**Recommendation:**")
+            st.write(video["recommendation"])
+
+            st.caption(f'Published: {video["published"]}')
 
 
 # --------------------------------------------------
@@ -652,6 +816,7 @@ section = st.sidebar.radio(
         "RYAN FINANCE",
         "RYAN PSYCHOLOGY",
         "Daily Channel Audit",
+        "Video Performance Analysis",
         "Warnings & Approvals",
         "Thumbnail Analysis",
         "All Prompts Library",
@@ -755,6 +920,58 @@ elif section == "Daily Channel Audit":
 
 
 # --------------------------------------------------
+# VIDEO PERFORMANCE ANALYSIS
+# --------------------------------------------------
+
+elif section == "Video Performance Analysis":
+    st.header("🎬 Video Performance Analysis")
+
+    st.write(
+        "Analyze the latest videos on both channels "
+        "using views, likes and comments."
+    )
+
+    st.warning(
+        "This section only reads public video statistics. "
+        "It does not edit, delete or change any YouTube video."
+    )
+
+    if st.button(
+        "ANALYZE BOTH CHANNELS",
+        type="primary",
+        use_container_width=True
+    ):
+        for channel_key in CHANNELS:
+            try:
+                with st.spinner(
+                    f'Analyzing {CHANNELS[channel_key]} videos...'
+                ):
+                    result = run_video_analysis(channel_key)
+
+                    st.session_state.video_analysis_results[
+                        channel_key
+                    ] = result
+
+                st.success(
+                    f'{CHANNELS[channel_key]} analysis completed.'
+                )
+
+            except Exception as e:
+                st.error(
+                    f'{CHANNELS[channel_key]} analysis failed: {e}'
+                )
+
+    for channel_key in CHANNELS:
+        analysis = st.session_state.video_analysis_results.get(
+            channel_key
+        )
+
+        if analysis:
+            st.divider()
+            display_video_analysis(analysis)
+
+
+# --------------------------------------------------
 # WARNINGS & APPROVALS
 # --------------------------------------------------
 
@@ -767,8 +984,8 @@ elif section == "Warnings & Approvals":
     )
 
     st.info(
-        "Performance warnings from the Daily Channel Audit "
-        "will appear in the audit results."
+        "Video and channel recommendations are advisory only. "
+        "No changes are applied automatically."
     )
 
 
@@ -832,6 +1049,7 @@ elif section == "Performance History":
                 )
 
                 st.divider()
+
         else:
             st.info(
                 "No audit history yet. Run your first Daily Channel Audit."
