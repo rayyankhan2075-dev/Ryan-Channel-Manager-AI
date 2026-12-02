@@ -635,8 +635,6 @@ def get_thumbnail_reach_data(channel_key, days=60):
             )
         ):
             flagged.append(video)
-        ):
-            flagged.append(video)
 
     if not flagged:
         st.success(
