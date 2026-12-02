@@ -454,7 +454,84 @@ def fetch_thumbnail(url):
         BytesIO(response.content)
     ).convert("RGB")
 
+def analyze_thumbnail_with_gemini(image, title, channel_key):
+    api_key = st.secrets.get("GOOGLE_GEMINI_API_KEY", "")
 
+    if not api_key:
+        return {"status": "error", "message": "API key missing."}
+
+    prompt = """
+    Act as a professional YouTube thumbnail designer.
+    Review this thumbnail for the video title: {title}
+    Channel: {channel}
+
+    Judge:
+    1. Design and visual hierarchy
+    2. Text readability on mobile
+    3. Contrast and clutter
+    4. Visual impact
+    5. Match between thumbnail and title
+
+    Return JSON only:
+    {{
+      "verdict": "NEEDS_IMPROVEMENT or LOOKS_GOOD",
+      "score": 0,
+      "issues": [],
+      "strengths": [],
+      "text_readability": "",
+      "title_match": "",
+      "redesign": []
+    }}
+
+    Do not claim that a thumbnail caused low views.
+    """.format(
+        title=title,
+        channel=CHANNELS.get(channel_key, channel_key)
+    )
+
+    buffer = BytesIO()
+    image.convert("RGB").save(buffer, format="JPEG", quality=88)
+
+    image_data = base64.b64encode(
+        buffer.getvalue()
+    ).decode("utf-8")
+
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/"
+        "models/gemini-2.5-flash:generateContent"
+    )
+
+    response = requests.post(
+        url,
+        params={"key": api_key},
+        json={
+            "contents": [{
+                "parts": [
+                    {"text": prompt},
+                    {
+                        "inline_data": {
+                            "mime_type": "image/jpeg",
+                            "data": image_data
+                        }
+                    }
+                ]
+            }],
+            "generationConfig": {
+                "responseMimeType": "application/json"
+            }
+        },
+        timeout=60
+    )
+
+    response.raise_for_status()
+
+    result = response.json()
+    answer = result["candidates"][0]["content"]["parts"][0]["text"]
+
+    review = json.loads(answer)
+    review["status"] = "ok"
+
+    return review
 def scan_channel_thumbnails(channel_key):
     yt, data = get_youtube_service(channel_key)
 
