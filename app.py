@@ -731,7 +731,7 @@ def display_thumbnail_manager(channel_key):
                 st.markdown("**Detected problems**")
                 for problem in idea["problems"]:
                     st.write(f"• {problem}")
-                                ai_review = video.get("ai_review", {})
+                                            ai_review = video.get("ai_review", {})
 
             if ai_review.get("status") == "ok":
                 st.markdown("### Gemini AI Visual Analysis")
