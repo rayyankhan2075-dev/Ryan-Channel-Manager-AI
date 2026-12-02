@@ -1,9 +1,10 @@
+import csv
 import hashlib
 import hmac
 import re
 import secrets
-from datetime import date, timedelta
-from io import BytesIO
+from datetime import date, datetime, timedelta, timezone
+from io import StringIO, BytesIO
 
 import requests
 import streamlit as st
@@ -16,28 +17,22 @@ from googleapiclient.errors import HttpError
 from supabase import create_client
 
 
-# --------------------------------------------------
-# PAGE AND CONFIGURATION
-# --------------------------------------------------
-st.set_page_config(
-    page_title="RYAN CHANNEL MANAGER AI",
-    page_icon="🎯",
-    layout="wide",
-)
+# ==================================================
+# PAGE / CONFIG
+# ==================================================
+st.set_page_config(page_title="RYAN CHANNEL MANAGER AI", page_icon="🎯", layout="wide")
 st.title("🎯 RYAN CHANNEL MANAGER AI")
 st.caption("Two-Channel YouTube Management Studio")
 
 SCOPES = [
     "https://www.googleapis.com/auth/youtube",
+    "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
 REDIRECT_URI = "https://ryan-channel-manager-ai-q6sghqxsz8rphfendtngkz.streamlit.app/"
-CHANNELS = {
-    "finance": "RYAN FINANCE",
-    "psychology": "RYAN PSYCHOLOGY",
-}
+CHANNELS = {"finance": "RYAN FINANCE", "psychology": "RYAN PSYCHOLOGY"}
+REACH_REPORT_TYPE = "channel_reach_basic_a1"
 
-# Read app credentials from Streamlit Secrets.
 try:
     CLIENT_ID = st.secrets["google"]["client_id"]
     CLIENT_SECRET = st.secrets["google"]["client_secret"]
@@ -45,10 +40,7 @@ try:
     SUPABASE_KEY = st.secrets["supabase"]["service_role_key"]
     supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
 except Exception as exc:
-    st.error(
-        "App configuration is incomplete. Check the Google and Supabase "
-        "sections in Streamlit Secrets."
-    )
+    st.error("App configuration is incomplete. Check Google and Supabase secrets.")
     st.caption(f"Configuration detail: {exc}")
     st.stop()
 
@@ -62,36 +54,32 @@ CLIENT_CONFIG = {
     }
 }
 
-# Session state defaults. These are initialized once per browser session.
-for key, default in {
+DEFAULTS = {
     "connected_channels": {},
     "audit_results": {},
     "video_analysis_results": {},
     "thumbnail_videos": {},
-    "thumbnail_drafts": {},
     "thumbnail_analytics_errors": {},
-}.items():
+    "thumbnail_report_status": {},
+}
+for key, default in DEFAULTS.items():
     if key not in st.session_state:
         st.session_state[key] = default
 
 
-# --------------------------------------------------
-# GOOGLE OAUTH AND SAVED CONNECTIONS
-# --------------------------------------------------
+# ==================================================
+# OAUTH / SAVED CONNECTIONS
+# ==================================================
 def create_state(channel_key):
     nonce = secrets.token_urlsafe(24)
     payload = f"{channel_key}.{nonce}"
-    signature = hmac.new(
-        CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
-    ).hexdigest()
+    signature = hmac.new(CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
     return f"{payload}.{signature}"
 
 
 def derive_code_verifier(channel_key, nonce):
     payload = f"pkce:{channel_key}.{nonce}"
-    return hmac.new(
-        CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
-    ).hexdigest()
+    return hmac.new(CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
 
 
 def verify_state(state):
@@ -100,9 +88,7 @@ def verify_state(state):
         if channel_key not in CHANNELS:
             return None, None
         payload = f"{channel_key}.{nonce}"
-        expected = hmac.new(
-            CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256
-        ).hexdigest()
+        expected = hmac.new(CLIENT_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(signature, expected):
             return None, None
         return channel_key, derive_code_verifier(channel_key, nonce)
@@ -113,37 +99,28 @@ def verify_state(state):
 def start_connection(channel_key):
     state = create_state(channel_key)
     _, nonce, _ = state.split(".", 2)
-    verifier = derive_code_verifier(channel_key, nonce)
     flow = Flow.from_client_config(
-        CLIENT_CONFIG,
-        scopes=SCOPES,
-        code_verifier=verifier,
+        CLIENT_CONFIG, scopes=SCOPES,
+        code_verifier=derive_code_verifier(channel_key, nonce),
     )
     flow.redirect_uri = REDIRECT_URI
-    auth_url, _ = flow.authorization_url(
-        access_type="offline",
-        prompt="consent",
-        include_granted_scopes="true",
-        state=state,
+    url, _ = flow.authorization_url(
+        access_type="offline", prompt="consent",
+        include_granted_scopes="true", state=state,
     )
-    return auth_url
+    return url
 
 
 def save_refresh_token(channel_key, refresh_token):
-    existing = (
+    old = (
         supabase.table("youtube_connections")
-        .select("refresh_token")
-        .eq("channel_key", channel_key)
-        .execute()
+        .select("refresh_token").eq("channel_key", channel_key).execute()
     )
     if not refresh_token:
-        if existing.data:
-            refresh_token = existing.data[0]["refresh_token"]
+        if old.data:
+            refresh_token = old.data[0]["refresh_token"]
         else:
-            raise RuntimeError(
-                "Google did not provide a refresh token. Please reconnect."
-            )
-
+            raise RuntimeError("Google did not provide a refresh token. Please reconnect.")
     supabase.table("youtube_connections").upsert(
         {
             "channel_key": channel_key,
@@ -156,38 +133,35 @@ def save_refresh_token(channel_key, refresh_token):
 
 
 def load_channel(channel_key):
-    if channel_key in st.session_state.connected_channels:
-        cached = st.session_state.connected_channels[channel_key]
-        credentials = cached.get("credentials")
-        if credentials and credentials.expired and credentials.refresh_token:
-            credentials.refresh(Request())
+    cached = st.session_state.connected_channels.get(channel_key)
+    if cached:
+        creds = cached.get("credentials")
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
         return cached
 
     response = (
         supabase.table("youtube_connections")
-        .select("refresh_token")
-        .eq("channel_key", channel_key)
-        .execute()
+        .select("refresh_token").eq("channel_key", channel_key).execute()
     )
     if not response.data:
         return None
 
-    credentials = Credentials(
+    creds = Credentials(
         token=None,
         refresh_token=response.data[0]["refresh_token"],
         token_uri="https://oauth2.googleapis.com/token",
         client_id=CLIENT_ID,
         client_secret=CLIENT_SECRET,
     )
-    credentials.refresh(Request())
-    youtube = build("youtube", "v3", credentials=credentials)
-    result = youtube.channels().list(
+    creds.refresh(Request())
+    yt = build("youtube", "v3", credentials=creds)
+    result = yt.channels().list(
         part="snippet,statistics,contentDetails", mine=True
     ).execute()
     if not result.get("items"):
         return None
-
-    data = {"credentials": credentials, "info": result["items"][0]}
+    data = {"credentials": creds, "info": result["items"][0]}
     st.session_state.connected_channels[channel_key] = data
     return data
 
@@ -196,13 +170,13 @@ def get_youtube_service(channel_key):
     data = load_channel(channel_key)
     if not data:
         return None, None
-    credentials = data["credentials"]
-    if credentials.expired and credentials.refresh_token:
-        credentials.refresh(Request())
-    return build("youtube", "v3", credentials=credentials), data
+    creds = data["credentials"]
+    if creds.expired and creds.refresh_token:
+        creds.refresh(Request())
+    return build("youtube", "v3", credentials=creds), data
 
 
-# Process Google OAuth return parameters, if present.
+# OAuth callback
 params = st.query_params
 code_param = params.get("code")
 returned_state = params.get("state")
@@ -214,152 +188,122 @@ if oauth_error:
     if oauth_error_description:
         st.warning(oauth_error_description)
 elif code_param and returned_state:
-    channel_key, code_verifier = verify_state(returned_state)
+    channel_key, verifier = verify_state(returned_state)
     if not channel_key:
-        st.error("Connection security check failed. Please start again.")
+        st.error("Connection security check failed. Start the connection again.")
     else:
         try:
-            flow = Flow.from_client_config(
-                CLIENT_CONFIG,
-                scopes=SCOPES,
-                code_verifier=code_verifier,
-            )
+            flow = Flow.from_client_config(CLIENT_CONFIG, scopes=SCOPES, code_verifier=verifier)
             flow.redirect_uri = REDIRECT_URI
             flow.fetch_token(code=code_param)
-            credentials = flow.credentials
-            youtube = build("youtube", "v3", credentials=credentials)
-            result = youtube.channels().list(
+            creds = flow.credentials
+            yt = build("youtube", "v3", credentials=creds)
+            result = yt.channels().list(
                 part="snippet,statistics,contentDetails", mine=True
             ).execute()
             if result.get("items"):
-                channel_info = result["items"][0]
-                save_refresh_token(channel_key, credentials.refresh_token)
+                save_refresh_token(channel_key, creds.refresh_token)
                 st.session_state.connected_channels[channel_key] = {
-                    "credentials": credentials,
-                    "info": channel_info,
+                    "credentials": creds, "info": result["items"][0]
                 }
                 st.query_params.clear()
                 st.success(f"{CHANNELS[channel_key]} connected and saved!")
                 st.rerun()
             else:
                 st.error("No YouTube channel found in this Google account.")
-        except HttpError as exc:
-            st.error(f"YouTube API error: {exc}")
         except Exception as exc:
             st.error(f"Connection failed: {exc}")
 
 
-# --------------------------------------------------
-# VIDEO RETRIEVAL
-# --------------------------------------------------
+# ==================================================
+# VIDEO DATA
+# ==================================================
 def get_thumbnail_url(thumbnails):
     for size in ("maxres", "standard", "high", "medium", "default"):
-        if thumbnails.get(size, {}).get("url"):
-            return thumbnails[size]["url"]
+        url = thumbnails.get(size, {}).get("url")
+        if url:
+            return url
     return None
 
 
 def get_latest_videos(youtube, channel_data, limit=50):
-    uploads_playlist = (
-        channel_data["info"]
-        .get("contentDetails", {})
-        .get("relatedPlaylists", {})
-        .get("uploads")
+    uploads = (
+        channel_data["info"].get("contentDetails", {})
+        .get("relatedPlaylists", {}).get("uploads")
     )
-    if not uploads_playlist:
+    if not uploads:
         return []
-
-    playlist_result = youtube.playlistItems().list(
-        part="snippet",
-        playlistId=uploads_playlist,
-        maxResults=min(limit, 50),
+    playlist = youtube.playlistItems().list(
+        part="snippet", playlistId=uploads, maxResults=min(limit, 50)
     ).execute()
-    video_ids = []
-    for item in playlist_result.get("items", []):
-        video_id = (
-            item.get("snippet", {})
-            .get("resourceId", {})
-            .get("videoId")
-        )
-        if video_id:
-            video_ids.append(video_id)
-    if not video_ids:
+    ids = []
+    for item in playlist.get("items", []):
+        vid = item.get("snippet", {}).get("resourceId", {}).get("videoId")
+        if vid:
+            ids.append(vid)
+    if not ids:
         return []
-
     result = youtube.videos().list(
-        part="snippet,statistics", id=",".join(video_ids)
+        part="snippet,statistics", id=",".join(ids)
     ).execute()
     videos = []
     for item in result.get("items", []):
-        snippet = item.get("snippet", {})
-        stats = item.get("statistics", {})
-        views = int(stats.get("viewCount", 0))
-        likes = int(stats.get("likeCount", 0))
-        comments = int(stats.get("commentCount", 0))
-        videos.append(
-            {
-                "id": item.get("id"),
-                "title": snippet.get("title", "Untitled video"),
-                "views": views,
-                "likes": likes,
-                "comments": comments,
-                "engagement": ((likes + comments) / views * 100) if views else 0,
-                "published": snippet.get("publishedAt", ""),
-                "thumbnail_url": get_thumbnail_url(snippet.get("thumbnails", {})),
-            }
-        )
+        snip, stats = item.get("snippet", {}), item.get("statistics", {})
+        views = int(stats.get("viewCount", 0) or 0)
+        likes = int(stats.get("likeCount", 0) or 0)
+        comments = int(stats.get("commentCount", 0) or 0)
+        videos.append({
+            "id": item.get("id"),
+            "title": snip.get("title", "Untitled video"),
+            "views": views, "likes": likes, "comments": comments,
+            "engagement": ((likes + comments) / views * 100) if views else 0,
+            "published": snip.get("publishedAt", ""),
+            "thumbnail_url": get_thumbnail_url(snip.get("thumbnails", {})),
+        })
     return videos
 
 
-# --------------------------------------------------
-# DAILY AUDIT AND HISTORY
-# --------------------------------------------------
+# ==================================================
+# DAILY AUDIT / VIDEO PERFORMANCE
+# ==================================================
 def get_previous_audit(channel_key, today):
-    response = (
+    result = (
         supabase.table("daily_audit_history")
         .select("audit_date,subscribers,total_views,video_count")
-        .eq("channel_key", channel_key)
-        .lt("audit_date", today)
-        .order("audit_date", desc=True)
-        .limit(1)
-        .execute()
+        .eq("channel_key", channel_key).lt("audit_date", today)
+        .order("audit_date", desc=True).limit(1).execute()
     )
-    return response.data[0] if response.data else None
+    return result.data[0] if result.data else None
 
 
-def save_daily_audit(channel_key, audit_data):
-    supabase.table("daily_audit_history").upsert(
-        {
-            "channel_key": channel_key,
-            "audit_date": date.today().isoformat(),
-            "subscribers": audit_data["subscribers"],
-            "total_views": audit_data["total_views"],
-            "video_count": audit_data["video_count"],
-        },
-        on_conflict="channel_key,audit_date",
-    ).execute()
+def save_daily_audit(channel_key, audit):
+    supabase.table("daily_audit_history").upsert({
+        "channel_key": channel_key,
+        "audit_date": date.today().isoformat(),
+        "subscribers": audit["subscribers"],
+        "total_views": audit["total_views"],
+        "video_count": audit["video_count"],
+    }, on_conflict="channel_key,audit_date").execute()
 
 
 def run_channel_audit(channel_key):
-    youtube, channel_data = get_youtube_service(channel_key)
-    if not youtube or not channel_data:
+    yt, data = get_youtube_service(channel_key)
+    if not yt or not data:
         raise RuntimeError("Channel is not connected.")
-
-    result = youtube.channels().list(
+    result = yt.channels().list(
         part="snippet,statistics,contentDetails", mine=True
     ).execute()
     if not result.get("items"):
         raise RuntimeError("YouTube channel information not found.")
-
     channel = result["items"][0]
     stats = channel.get("statistics", {})
     today = date.today().isoformat()
     audit = {
         "channel_name": channel.get("snippet", {}).get("title", CHANNELS[channel_key]),
-        "subscribers": int(stats.get("subscriberCount", 0)),
-        "total_views": int(stats.get("viewCount", 0)),
-        "video_count": int(stats.get("videoCount", 0)),
-        "recent_videos": get_latest_videos(youtube, {"info": channel}, limit=5),
+        "subscribers": int(stats.get("subscriberCount", 0) or 0),
+        "total_views": int(stats.get("viewCount", 0) or 0),
+        "video_count": int(stats.get("videoCount", 0) or 0),
+        "recent_videos": get_latest_videos(yt, {"info": channel}, 5),
         "previous": get_previous_audit(channel_key, today),
         "audit_date": today,
     }
@@ -367,72 +311,54 @@ def run_channel_audit(channel_key):
     return audit
 
 
-# --------------------------------------------------
-# VIDEO PERFORMANCE ANALYSIS
-# --------------------------------------------------
 def run_video_analysis(channel_key):
-    youtube, channel_data = get_youtube_service(channel_key)
-    if not youtube or not channel_data:
+    yt, data = get_youtube_service(channel_key)
+    if not yt or not data:
         raise RuntimeError("Channel is not connected.")
-
-    videos = get_latest_videos(youtube, channel_data, limit=50)
+    videos = get_latest_videos(yt, data, 50)
     if not videos:
         raise RuntimeError("No public videos found for analysis.")
-
-    average_views = sum(video["views"] for video in videos) / len(videos)
-    by_views = sorted(videos, key=lambda video: video["views"], reverse=True)
-    by_engagement = sorted(
-        videos, key=lambda video: video["engagement"], reverse=True
-    )
+    avg = sum(v["views"] for v in videos) / len(videos)
     for video in videos:
-        ratio = video["views"] / average_views if average_views else 0
+        ratio = video["views"] / avg if avg else 0
         if ratio >= 1.25:
             video["performance"] = "Above channel average"
             video["recommendation"] = "Study this video's topic, title and format."
         elif ratio <= 0.50:
             video["performance"] = "Below channel average"
-            video["recommendation"] = (
-                "Review topic demand, title clarity and thumbnail relevance."
-            )
+            video["recommendation"] = "Review topic demand, title clarity and thumbnail relevance."
         else:
             video["performance"] = "Near channel average"
-            video["recommendation"] = (
-                "Monitor performance and compare similar videos."
-            )
-
+            video["recommendation"] = "Monitor and compare with similar videos."
     return {
-        "channel_name": CHANNELS[channel_key],
-        "videos": videos,
-        "average_views": average_views,
-        "top_views": by_views[:5],
-        "top_engagement": by_engagement[:5],
+        "channel_name": CHANNELS[channel_key], "videos": videos,
+        "average_views": avg,
+        "top_views": sorted(videos, key=lambda x: x["views"], reverse=True)[:5],
+        "top_engagement": sorted(videos, key=lambda x: x["engagement"], reverse=True)[:5],
         "video_count_analyzed": len(videos),
         "analysis_date": date.today().isoformat(),
     }
 
 
-# --------------------------------------------------
-# THUMBNAIL REVIEW AND GENERATION
-# --------------------------------------------------
+# ==================================================
+# THUMBNAIL IMAGE CHECKS / WRITTEN REDESIGN IDEAS
+# ==================================================
 def analyze_thumbnail_image(image):
     image = image.convert("RGB")
     width, height = image.size
     gray = image.convert("L")
     brightness = ImageStat.Stat(gray).mean[0]
     contrast = ImageStat.Stat(gray).stddev[0]
-    edge_image = gray.filter(ImageFilter.FIND_EDGES)
-    sharpness = ImageStat.Stat(edge_image).mean[0]
+    sharpness = ImageStat.Stat(gray.filter(ImageFilter.FIND_EDGES)).mean[0]
     saturation = ImageStat.Stat(image.convert("HSV")).mean[1]
-    score = 100
-    suggestions = []
-
+    score, suggestions = 100, []
     if width < 1280 or height < 720:
         score -= 20
-        suggestions.append("Image resolution is below 1280 × 720.")
+        suggestions.append("Resolution is below 1280 × 720.")
     ratio = width / height if height else 0
     if not 1.70 <= ratio <= 1.80:
         score -= 10
-        suggestions.append("Use a 16:9 aspect ratio.")
+        suggestions.append("Aspect ratio is not close to 16:9.")
     if brightness < 65:
         score -= 10
         suggestions.append("Image may be too dark.")
@@ -441,79 +367,17 @@ def analyze_thumbnail_image(image):
         suggestions.append("Image may be too bright.")
     if contrast < 35:
         score -= 12
-        suggestions.append(
-            "Contrast is low; subject/background separation may be weak."
-        )
+        suggestions.append("Low contrast may weaken subject/background separation.")
     if sharpness < 8:
         score -= 10
         suggestions.append("Image may look soft or blurry.")
     if saturation > 180:
         score -= 5
         suggestions.append("Colors may be overly saturated.")
-
     return {
-        "width": width,
-        "height": height,
-        "brightness": brightness,
-        "contrast": contrast,
-        "sharpness": sharpness,
-        "saturation": saturation,
-        "score": max(0, score),
-        "suggestions": suggestions,
-    }
-
-
-def make_thumbnail_idea(channel_key, title, review):
-    """Return a practical written redesign brief based on the video title."""
-    title_lower = title.lower()
-    short_text = " ".join(
-        word for word in re.findall(r"[A-Za-z0-9']+", title.upper())
-        if word not in {
-            "THE", "A", "AN", "AND", "OR", "OF", "TO", "IN", "ON",
-            "FOR", "WITH", "HOW", "WHY", "WHAT", "IS", "ARE", "WAS",
-            "WERE", "THIS", "THAT", "YOUR", "YOU", "FROM", "AT", "BY",
-        }
-    )
-    short_text = " ".join(short_text.split()[:4]) or "THE BIG PROBLEM"
-
-    if channel_key == "finance":
-        if any(word in title_lower for word in ["bank", "svb", "collapse", "crisis"]):
-            subject = "A large, instantly recognisable bank building with a dramatic crack or a falling bank sign; keep the visual focused on one clear banking-crisis idea."
-        elif any(word in title_lower for word in ["inflation", "price", "cost", "raise", "salary", "pay"]):
-            subject = "A simple wallet or paycheck beside sharply rising price tags, with one obvious visual showing money losing purchasing power."
-        elif any(word in title_lower for word in ["stock", "ipo", "invest", "market", "share"]):
-            subject = "One bold stock-market symbol or company-building visual paired with a clear upward or downward price movement; avoid tiny chart details."
-        elif any(word in title_lower for word in ["debt", "bond", "loan", "credit"]):
-            subject = "A large debt document or loan bill with a heavy weight/chain visual, making the financial burden obvious at a glance."
-        else:
-            subject = "Choose one large object that represents the main financial subject in the video, then show one clear consequence or conflict beside it."
-        character = "Place the permanent RYAN FINANCE stickman beside the main object, reacting to it; keep the character secondary so the finance subject remains the focal point."
-        palette = "Use the channel's dark red, black and off-white palette, with red reserved for the key warning or important detail."
-    else:
-        if any(word in title_lower for word in ["present bias", "procrast", "delay", "future"]):
-            subject = "Show the character choosing an immediately tempting reward while a larger future reward sits visibly farther away; make the choice understandable without reading."
-        elif any(word in title_lower for word in ["anxiety", "fear", "stress", "worry"]):
-            subject = "Show the psychology character facing one oversized thought cloud or simple pressure symbol, with a clear emotional expression and very few extra objects."
-        elif any(word in title_lower for word in ["habit", "motivation", "discipline", "routine"]):
-            subject = "Show one simple repeated-action metaphor, such as a small loop of steps or a habit chain, with the character taking the first step."
-        elif any(word in title_lower for word in ["relationship", "people", "social", "friend"]):
-            subject = "Show two simple characters with a clear emotional or communication cue between them; keep the interaction as the main focal point."
-        else:
-            subject = "Choose one relatable everyday situation that demonstrates the video's psychological idea, with the character clearly showing the central emotion or decision."
-        character = "Use the permanent RYAN PSYCHOLOGY hoodie character as the main subject; keep the pose and facial expression directly connected to the video's idea."
-        palette = "Keep the clean white/off-white background and black-and-white character style, using a restrained red accent only to highlight the key idea."
-
-    problems = review.get("suggestions", []) if review else ["The thumbnail could not be downloaded for technical inspection."]
-    if not problems:
-        problems = ["The basic file checks passed, but this thumbnail was flagged for a manual visual review."]
-
-    return {
-        "short_text": short_text[:34],
-        "subject": subject,
-        "character": character,
-        "palette": palette,
-        "problems": problems,
-        "layout": "Use one dominant focal point, a simple background, and large readable text of 2–4 words. Keep important elements away from the edges so they remain clear on a small mobile screen.",
+        "width": width, "height": height, "brightness": brightness,
+        "contrast": contrast, "sharpness": sharpness, "saturation": saturation,
+        "score": max(0, score), "suggestions": suggestions,
     }
 
 
@@ -525,75 +389,202 @@ def fetch_thumbnail(url):
     return Image.open(BytesIO(response.content)).convert("RGB")
 
 
+def make_thumbnail_idea(channel_key, title, review):
+    low = title.lower()
+    words = [
+        w for w in re.findall(r"[A-Za-z0-9']+", title.upper())
+        if w not in {
+            "THE", "A", "AN", "AND", "OR", "OF", "TO", "IN", "ON",
+            "FOR", "WITH", "HOW", "WHY", "WHAT", "IS", "ARE", "WAS",
+            "WERE", "THIS", "THAT", "YOUR", "YOU", "FROM", "AT", "BY",
+        }
+    ]
+    short_text = " ".join(words[:4]) or "THE BIG IDEA"
+    if channel_key == "finance":
+        if any(x in low for x in ["bank", "svb", "collapse", "crisis"]):
+            subject = "One large bank building or bank sign with a dramatic crack; make the banking crisis instantly understandable."
+        elif any(x in low for x in ["inflation", "price", "cost", "raise", "salary", "pay"]):
+            subject = "A large wallet or paycheck beside rising price tags, showing money losing purchasing power."
+        elif any(x in low for x in ["stock", "ipo", "invest", "market", "share"]):
+            subject = "One bold stock-market symbol with a clear price movement; avoid tiny chart details."
+        elif any(x in low for x in ["debt", "bond", "loan", "credit"]):
+            subject = "A large debt document or loan bill with a heavy weight/chain visual."
+        else:
+            subject = "One oversized object representing the video's main financial subject, paired with one clear consequence."
+        character = "Add the permanent RYAN FINANCE minimalist stickman beside the main object, reacting to it; keep the finance subject dominant."
+        palette = "Dark red, black and off-white only; reserve red for the key warning."
+    else:
+        if any(x in low for x in ["present bias", "procrast", "delay", "future"]):
+            subject = "Show the character choosing an immediate small reward while a larger future reward sits farther away."
+        elif any(x in low for x in ["anxiety", "fear", "stress", "worry"]):
+            subject = "Show the psychology character facing one oversized thought cloud or pressure symbol."
+        elif any(x in low for x in ["habit", "motivation", "discipline", "routine"]):
+            subject = "Show one simple habit-loop metaphor with the character taking the first step."
+        elif any(x in low for x in ["relationship", "people", "social", "friend"]):
+            subject = "Show two simple characters with a clear emotional or communication cue between them."
+        else:
+            subject = "Show one relatable everyday situation that makes the video's psychological idea obvious."
+        character = "Use the permanent RYAN PSYCHOLOGY young male hoodie character as the main subject, with a pose matching the idea."
+        palette = "Clean white/off-white background, black-and-white character, restrained red accent."
+    problems = review.get("suggestions", []) if review else ["Thumbnail image could not be inspected."]
+    if not problems:
+        problems = ["Basic file checks passed; visual design and text readability still need manual review."]
+    return {
+        "short_text": short_text[:34], "subject": subject,
+        "character": character, "palette": palette, "problems": problems,
+        "layout": "Use one dominant focal point, large 2–4 word text, strong separation and generous empty space. Keep key details away from edges for mobile screens.",
+    }
 
+
+# ==================================================
+# YOUTUBE ANALYTICS API: SUPPORTED METRICS ONLY
+# ==================================================
 def get_video_analytics(channel_key, days=28):
-    """Fetch read-only video-level YouTube Analytics for the recent period."""
-    channel_data = load_channel(channel_key)
-    if not channel_data:
+    data = load_channel(channel_key)
+    if not data:
         raise RuntimeError("Channel is not connected.")
-    credentials = channel_data["credentials"]
-    if credentials.expired and credentials.refresh_token:
-        credentials.refresh(Request())
-    analytics = build("youtubeAnalytics", "v2", credentials=credentials)
-    end_date = date.today()
-    start_date = end_date - timedelta(days=days)
-    response = analytics.reports().query(
+    creds = data["credentials"]
+    if creds.expired:
+        creds.refresh(Request())
+    service = build("youtubeAnalytics", "v2", credentials=creds)
+    end_date = date.today() - timedelta(days=2)
+    start_date = end_date - timedelta(days=days - 1)
+    response = service.reports().query(
         ids="channel==MINE",
         startDate=start_date.isoformat(),
         endDate=end_date.isoformat(),
-        metrics=(
-            "views,estimatedMinutesWatched,averageViewDuration,"
-            "impressions,impressionsClickThroughRate"
-        ),
+        metrics="views,estimatedMinutesWatched,averageViewDuration",
         dimensions="video",
-        sort="-impressions",
+        sort="-views",
         maxResults=200,
     ).execute()
-
-    headers = [item.get("name") for item in response.get("columnHeaders", [])]
-    result = {}
+    headers = [x.get("name") for x in response.get("columnHeaders", [])]
+    output = {}
     for row in response.get("rows", []):
         values = dict(zip(headers, row))
         video_id = values.get("video")
-        if not video_id:
+        if video_id:
+            output[video_id] = {
+                "views_28d": int(values.get("views", 0) or 0),
+                "watch_minutes_28d": float(values.get("estimatedMinutesWatched", 0) or 0),
+                "avg_view_duration": float(values.get("averageViewDuration", 0) or 0),
+            }
+    return output, start_date.isoformat(), end_date.isoformat()
+
+
+# ==================================================
+# YOUTUBE REPORTING API: THUMBNAIL IMPRESSIONS + CTR
+# ==================================================
+def get_or_create_reach_job(credentials):
+    reporting = build("youtubereporting", "v1", credentials=credentials)
+    response = reporting.jobs().list().execute()
+    jobs = response.get("jobs", [])
+    for job in jobs:
+        if job.get("reportTypeId") == REACH_REPORT_TYPE:
+            return reporting, job["id"], False
+    created = reporting.jobs().create(body={
+        "reportTypeId": REACH_REPORT_TYPE,
+        "name": "RYAN Channel Manager - Thumbnail Reach",
+    }).execute()
+    return reporting, created["id"], True
+
+
+def normalise_ctr(value):
+    value = float(value or 0)
+    # Reporting CTR is normally a fraction. Accommodate percentage-form values too.
+    return value * 100 if 0 <= value <= 1 else value
+
+
+def get_thumbnail_reach_data(channel_key, days=60):
+    data = load_channel(channel_key)
+    if not data:
+        raise RuntimeError("Channel is not connected.")
+    creds = data["credentials"]
+    if creds.expired:
+        creds.refresh(Request())
+
+    reporting, job_id, created = get_or_create_reach_job(creds)
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(days=min(days, 58))
+    reports_response = reporting.jobs().reports().list(
+        jobId=job_id,
+        startTimeAtOrAfter=start.isoformat().replace("+00:00", "Z"),
+        startTimeBefore=now.isoformat().replace("+00:00", "Z"),
+        pageSize=100,
+    ).execute()
+    reports = reports_response.get("reports", [])
+    totals = {}
+    downloaded = 0
+    errors = []
+
+    for report in reports:
+        url = report.get("downloadUrl")
+        if not url:
             continue
-        result[video_id] = {
-            "views_28d": int(values.get("views", 0) or 0),
-            "watch_minutes_28d": float(values.get("estimatedMinutesWatched", 0) or 0),
-            "avg_view_duration": float(values.get("averageViewDuration", 0) or 0),
-            "impressions_28d": int(values.get("impressions", 0) or 0),
-            "ctr_28d": float(values.get("impressionsClickThroughRate", 0) or 0),
-        }
-    return result, start_date.isoformat(), end_date.isoformat()
+        try:
+            if creds.expired:
+                creds.refresh(Request())
+            headers = {"Authorization": f"Bearer {creds.token}"}
+            file_response = requests.get(url, headers=headers, timeout=60)
+            file_response.raise_for_status()
+            text_data = file_response.content.decode("utf-8-sig", errors="replace")
+            reader = csv.DictReader(StringIO(text_data))
+            for row in reader:
+                video_id = row.get("video_id") or row.get("video")
+                if not video_id:
+                    continue
+                impressions = int(float(row.get("video_thumbnail_impressions", 0) or 0))
+                ctr = normalise_ctr(row.get("video_thumbnail_impressions_ctr", 0))
+                item = totals.setdefault(video_id, {"impressions": 0, "clicks_est": 0.0})
+                item["impressions"] += impressions
+                item["clicks_est"] += impressions * ctr / 100
+            downloaded += 1
+        except Exception as exc:
+            errors.append(str(exc))
+
+    for item in totals.values():
+        item["ctr"] = (
+            item["clicks_est"] / item["impressions"] * 100
+            if item["impressions"] else 0
+        )
+    status = {
+        "job_created": created,
+        "reports_found": len(reports),
+        "reports_downloaded": downloaded,
+        "errors": errors[:3],
+        "job_id": job_id,
+    }
+    return totals, status
 
 
 def scan_channel_thumbnails(channel_key):
-    youtube, channel_data = get_youtube_service(channel_key)
-    if not youtube or not channel_data:
+    yt, channel_data = get_youtube_service(channel_key)
+    if not yt or not channel_data:
         raise RuntimeError("Channel is not connected.")
+    videos = get_latest_videos(yt, channel_data, 50)
 
-    videos = get_latest_videos(youtube, channel_data, limit=50)
-
-    # Analytics is optional for the technical scan. If the new permission has
-    # not yet been granted, keep the scan usable and show a reconnect message.
-    analytics_by_video = {}
+    analytics_data = {}
+    reach_data = {}
+    errors = []
     try:
-        analytics_by_video, analytics_start, analytics_end = get_video_analytics(
-            channel_key, days=28
-        )
-        st.session_state.thumbnail_analytics_errors.pop(channel_key, None)
+        analytics_data, start_date, end_date = get_video_analytics(channel_key, 28)
     except Exception as exc:
-        st.session_state.thumbnail_analytics_errors[channel_key] = str(exc)
-        analytics_start = (date.today() - timedelta(days=28)).isoformat()
-        analytics_end = date.today().isoformat()
+        errors.append(f"Analytics API: {exc}")
+        start_date = end_date = "unavailable"
+    try:
+        reach_data, report_status = get_thumbnail_reach_data(channel_key, 58)
+        st.session_state.thumbnail_report_status[channel_key] = report_status
+    except Exception as exc:
+        errors.append(f"Reporting API: {exc}")
+        report_status = {"reports_found": 0, "reports_downloaded": 0, "job_created": False}
+        st.session_state.thumbnail_report_status[channel_key] = report_status
 
-    ctr_values = [
-        item["ctr_28d"]
-        for item in analytics_by_video.values()
-        if item["impressions_28d"] >= 300
+    valid_ctrs = [
+        x["ctr"] for x in reach_data.values()
+        if x["impressions"] >= 300
     ]
-    ctr_values.sort()
-    median_ctr = ctr_values[len(ctr_values) // 2] if ctr_values else None
+    valid_ctrs.sort()
+    median_ctr = valid_ctrs[len(valid_ctrs) // 2] if valid_ctrs else None
 
     for video in videos:
         try:
@@ -602,24 +593,23 @@ def scan_channel_thumbnails(channel_key):
         except Exception as exc:
             video["review"] = None
             video["thumbnail_error"] = str(exc)
-        video["analytics"] = analytics_by_video.get(video["id"])
+        video["analytics"] = analytics_data.get(video["id"])
+        video["reach"] = reach_data.get(video["id"])
         video["median_channel_ctr"] = median_ctr
-        video["analytics_period"] = f"{analytics_start} to {analytics_end}"
-        analytics = video.get("analytics")
+        video["analytics_period"] = f"{start_date} to {end_date}"
+        reach = video.get("reach")
         video["low_ctr_flag"] = bool(
-            analytics
-            and analytics["impressions_28d"] >= 300
-            and median_ctr is not None
-            and median_ctr > 0
-            and analytics["ctr_28d"] < median_ctr * 0.75
+            reach and reach["impressions"] >= 300 and median_ctr is not None
+            and median_ctr > 0 and reach["ctr"] < median_ctr * 0.75
         )
+    st.session_state.thumbnail_analytics_errors[channel_key] = errors
     st.session_state.thumbnail_videos[channel_key] = videos
     return videos
 
 
-# --------------------------------------------------
+# ==================================================
 # DISPLAY HELPERS
-# --------------------------------------------------
+# ==================================================
 def show_channel(channel_key):
     try:
         data = load_channel(channel_key)
@@ -640,59 +630,37 @@ def connect_button(channel_key):
     try:
         existing = (
             supabase.table("youtube_connections")
-            .select("channel_key")
-            .eq("channel_key", channel_key)
-            .execute()
+            .select("channel_key").eq("channel_key", channel_key).execute()
         )
         if existing.data:
             st.success("Saved Google connection found.")
-            st.link_button(
-                f"Continue with Google — {CHANNELS[channel_key]}",
-                start_connection(channel_key),
-                use_container_width=True,
-            )
+            label = f"Reconnect Google — {CHANNELS[channel_key]}"
         else:
             st.info("No saved connection found. Connect this channel first.")
-            st.link_button(
-                f"Connect Google — {CHANNELS[channel_key]}",
-                start_connection(channel_key),
-                use_container_width=True,
-            )
+            label = f"Connect Google — {CHANNELS[channel_key]}"
+        st.link_button(label, start_connection(channel_key), use_container_width=True)
     except Exception as exc:
         st.error(f"Could not start connection: {exc}")
 
 
 def display_audit(audit):
     st.subheader(audit["channel_name"])
-    col1, col2, col3 = st.columns(3)
-    col1.metric("Subscribers", f'{audit["subscribers"]:,}')
-    col2.metric("Total Views", f'{audit["total_views"]:,}')
-    col3.metric("Total Videos", f'{audit["video_count"]:,}')
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Subscribers", f'{audit["subscribers"]:,}')
+    c2.metric("Total Views", f'{audit["total_views"]:,}')
+    c3.metric("Total Videos", f'{audit["video_count"]:,}')
     previous = audit.get("previous")
     if previous:
-        st.caption(
-            "Compared with previous saved audit: "
-            f'{previous["audit_date"]}'
-        )
-        col1, col2, col3 = st.columns(3)
-        col1.metric(
-            "Subscriber Change",
-            f'{audit["subscribers"] - int(previous.get("subscribers", 0)):+,}',
-        )
-        col2.metric(
-            "View Change",
-            f'{audit["total_views"] - int(previous.get("total_views", 0)):+,}',
-        )
-        col3.metric(
-            "Video Change",
-            f'{audit["video_count"] - int(previous.get("video_count", 0)):+,}',
-        )
+        st.caption(f'Compared with previous saved audit: {previous["audit_date"]}')
+        c1, c2, c3 = st.columns(3)
+        c1.metric("Subscriber Change", f'{audit["subscribers"] - int(previous.get("subscribers", 0)):+,}')
+        c2.metric("View Change", f'{audit["total_views"] - int(previous.get("total_views", 0)):+,}')
+        c3.metric("Video Change", f'{audit["video_count"] - int(previous.get("video_count", 0)):+,}')
     else:
         st.info("This is the first saved audit. Future audits will show comparisons.")
-
     st.markdown("**Recent 5 Videos**")
-    for index, video in enumerate(audit["recent_videos"], 1):
-        with st.expander(f'{index}. {video["title"]}'):
+    for i, video in enumerate(audit["recent_videos"], 1):
+        with st.expander(f'{i}. {video["title"]}'):
             st.write(f'Views: {video["views"]:,}')
             st.write(f'Likes: {video["likes"]:,}')
             st.write(f'Comments: {video["comments"]:,}')
@@ -703,25 +671,19 @@ def display_audit(audit):
 
 def display_video_analysis(analysis):
     st.subheader(analysis["channel_name"])
-    st.caption(
-        f'Analysis date: {analysis["analysis_date"]} | '
-        f'Videos analyzed: {analysis["video_count_analyzed"]}'
-    )
-    col1, col2 = st.columns(2)
-    col1.metric("Average Views", f'{analysis["average_views"]:,.0f}')
-    col2.metric("Videos Analyzed", analysis["video_count_analyzed"])
-    st.info(
-        "Comparisons use average lifetime views of the latest videos. "
-        "They do not measure daily view growth."
-    )
+    st.caption(f'Analysis date: {analysis["analysis_date"]} | Videos analyzed: {analysis["video_count_analyzed"]}')
+    c1, c2 = st.columns(2)
+    c1.metric("Average Views", f'{analysis["average_views"]:,.0f}')
+    c2.metric("Videos Analyzed", analysis["video_count_analyzed"])
+    st.info("Comparisons use average lifetime views of the latest videos, not daily view growth.")
     for heading, key in [
         ("🏆 Top 5 Videos by Views", "top_views"),
         ("❤️ Top 5 by Engagement Rate", "top_engagement"),
         ("🔍 All Video Performance Results", "videos"),
     ]:
         st.markdown(f"### {heading}")
-        for index, video in enumerate(analysis[key], 1):
-            with st.expander(f'{index}. {video["title"]}'):
+        for i, video in enumerate(analysis[key], 1):
+            with st.expander(f'{i}. {video["title"]}'):
                 st.write(f'Views: {video["views"]:,}')
                 st.write(f'Likes: {video["likes"]:,}')
                 st.write(f'Comments: {video["comments"]:,}')
@@ -734,28 +696,26 @@ def display_video_analysis(analysis):
 
 def display_thumbnail_manager(channel_key):
     st.header("🖼️ Thumbnail Problem Checker")
-    st.write(
-        "Scan the latest 50 videos and show only thumbnails with detected issues. "
-        "For each flagged video, the app explains the issue and gives a written redesign idea."
-    )
+    st.write("Scan the latest 50 videos. Only videos with detected technical or CTR warnings will be shown.")
     st.info(
-        "The checker combines basic image-quality checks with the last 28 days of "
-        "YouTube Analytics (impressions, CTR, views and watch time). Low CTR can mean "
-        "the title/thumbnail combination is underperforming; it does not prove the "
-        "thumbnail alone caused low views."
+        "CTR and thumbnail impressions come from YouTube Reporting API daily reports. "
+        "Views and watch time come from YouTube Analytics API. Low CTR warns about the "
+        "title + thumbnail combination; it does not prove the thumbnail alone caused low views."
     )
-    if not load_channel(channel_key):
-        st.error(f"{CHANNELS[channel_key]} is not connected.")
+    try:
+        if not load_channel(channel_key):
+            st.error(f"{CHANNELS[channel_key]} is not connected.")
+            return
+    except Exception as exc:
+        st.error(f"Could not load channel: {exc}")
         return
 
     if st.button(
         f"SCAN LATEST 50 — {CHANNELS[channel_key]}",
-        key=f"scan_{channel_key}",
-        type="primary",
-        use_container_width=True,
+        key=f"scan_{channel_key}", type="primary", use_container_width=True,
     ):
         try:
-            with st.spinner(f"Checking {CHANNELS[channel_key]} thumbnails..."):
+            with st.spinner(f"Checking {CHANNELS[channel_key]} thumbnails and performance..."):
                 scan_channel_thumbnails(channel_key)
             st.success("Scan completed.")
         except Exception as exc:
@@ -766,135 +726,123 @@ def display_thumbnail_manager(channel_key):
         st.info("Press the scan button to check the latest 50 thumbnails.")
         return
 
-    analytics_error = st.session_state.thumbnail_analytics_errors.get(channel_key)
-    if analytics_error:
-        st.warning(
-            "YouTube Analytics permission is not active yet. Reconnect this channel "
-            "using the Google button in Settings & Connections, approve the Analytics "
-            "read-only permission, then scan again."
+    api_errors = st.session_state.thumbnail_analytics_errors.get(channel_key, [])
+    status = st.session_state.thumbnail_report_status.get(channel_key, {})
+    if api_errors:
+        with st.expander("Analytics / Reporting API details"):
+            for err in api_errors:
+                st.code(err)
+    if status.get("job_created"):
+        st.info(
+            "YouTube has started generating the thumbnail reach report. "
+            "It may take time before the first daily report appears. Scan again later."
         )
-        with st.expander("Analytics connection details"):
-            st.code(analytics_error)
+    elif status.get("reports_found", 0) == 0:
+        st.info(
+            "No thumbnail reach report is available yet for this period. "
+            "The app has checked for a report job; try scanning again later."
+        )
+    else:
+        st.caption(
+            f"Thumbnail reports found: {status.get('reports_found', 0)} | "
+            f"Downloaded: {status.get('reports_downloaded', 0)}"
+        )
 
     flagged = []
     for video in videos:
         review = video.get("review")
-        if (
-            review is None
-            or review.get("score", 100) < 80
-            or video.get("low_ctr_flag", False)
-        ):
+        if review is None or review.get("score", 100) < 80 or video.get("low_ctr_flag"):
             flagged.append(video)
 
     if not flagged:
-        if analytics_error:
-            st.info(
-                "No technical thumbnail issues were detected. CTR-based review is "
-                "not available until Analytics permission is granted."
-            )
-        else:
-            st.success(
-                f"No thumbnail or low-CTR warning was detected in the latest {len(videos)} videos for the last 28 days."
-            )
+        st.success(
+            f"No technical or low-CTR warning was detected in the latest {len(videos)} videos. "
+            "This does not guarantee that every thumbnail has strong design or readability."
+        )
         return
 
-    st.warning(f"{len(flagged)} thumbnail(s) need attention. Only these videos are shown.")
-    for index, video in enumerate(flagged, 1):
+    st.warning(f"{len(flagged)} video(s) need attention. Only these are shown.")
+    for i, video in enumerate(flagged, 1):
         review = video.get("review")
-        idea = make_thumbnail_idea(channel_key, video.get("title", "Untitled video"), review)
-        with st.expander(f"{index}. {video.get('title', 'Untitled video')}", expanded=True):
-            st.write(f"Lifetime views: {video.get('views', 0):,} | Published: {video.get('published', 'Unknown')}")
-            analytics = video.get("analytics")
-            if analytics:
-                a1, a2, a3, a4, a5 = st.columns(5)
-                a1.metric("28-day impressions", f"{analytics['impressions_28d']:,}")
-                a2.metric("28-day CTR", f"{analytics['ctr_28d']:.2f}%")
-                a3.metric("28-day views", f"{analytics['views_28d']:,}")
-                a4.metric("Watch time", f"{analytics['watch_minutes_28d']:.1f} min")
-                duration_seconds = int(analytics["avg_view_duration"])
-                duration_text = f"{duration_seconds // 60}:{duration_seconds % 60:02d}"
-                a5.metric("Avg view duration", duration_text)
-                st.caption(
-                    f"Analytics period: {video.get('analytics_period', 'last 28 days')}. "
-                    "CTR is for the title + thumbnail together, not the thumbnail alone."
-                )
-                if video.get("low_ctr_flag"):
-                    st.warning(
-                        "CTR is at least 25% below the median CTR of videos with "
-                        "300+ impressions on this channel. Review the thumbnail and title together."
-                    )
-            elif not analytics_error:
-                st.caption("No video-level Analytics row was returned for this video in the selected period.")
+        idea = make_thumbnail_idea(channel_key, video.get("title", "Untitled"), review)
+        with st.expander(f'{i}. {video.get("title", "Untitled video")}', expanded=True):
+            st.write(f'Lifetime views: {video.get("views", 0):,} | Published: {video.get("published", "Unknown")}')
             if video.get("thumbnail_url"):
-                st.image(
-                    video["thumbnail_url"],
-                    caption="Current thumbnail — flagged for review",
-                    use_container_width=True,
-                )
+                st.image(video["thumbnail_url"], caption="Current thumbnail", use_container_width=True)
             else:
                 st.warning("Current thumbnail image is unavailable.")
 
+            analytics = video.get("analytics")
+            reach = video.get("reach")
+            cols = st.columns(5)
+            if reach:
+                cols[0].metric("Thumbnail impressions", f'{reach["impressions"]:,}')
+                cols[1].metric("Thumbnail CTR", f'{reach["ctr"]:.2f}%')
+            else:
+                cols[0].metric("Thumbnail impressions", "Not available")
+                cols[1].metric("Thumbnail CTR", "Not available")
+            if analytics:
+                cols[2].metric("28-day views", f'{analytics["views_28d"]:,}')
+                cols[3].metric("Watch time", f'{analytics["watch_minutes_28d"]:.1f} min')
+                seconds = int(analytics["avg_view_duration"])
+                cols[4].metric("Avg view duration", f"{seconds // 60}:{seconds % 60:02d}")
+            else:
+                cols[2].metric("28-day views", "Not available")
+                cols[3].metric("Watch time", "Not available")
+                cols[4].metric("Avg view duration", "Not available")
+
             if review:
-                col1, col2, col3 = st.columns(3)
-                col1.metric("Technical score", f"{review['score']}/100")
-                col2.metric("Resolution", f"{review['width']} × {review['height']}")
-                col3.metric("Contrast", f"{review['contrast']:.1f}")
-                st.markdown("**Detected problems**")
+                c1, c2, c3 = st.columns(3)
+                c1.metric("Technical score", f'{review["score"]}/100')
+                c2.metric("Resolution", f'{review["width"]} × {review["height"]}')
+                c3.metric("Contrast", f'{review["contrast"]:.1f}')
+                st.markdown("**Detected technical problems**")
                 for problem in idea["problems"]:
                     st.write(f"• {problem}")
             else:
-                st.error("The thumbnail could not be downloaded, so its technical quality could not be checked.")
-                for problem in idea["problems"]:
-                    st.write(f"• {problem}")
+                st.warning("Thumbnail image could not be downloaded for technical inspection.")
 
             if video.get("low_ctr_flag"):
-                idea["problems"].append(
-                    "Recent impressions CTR is materially below this channel's median. "
-                    "This is a title-and-thumbnail packaging warning, not proof that the thumbnail alone caused low views."
+                st.warning(
+                    "This video's thumbnail CTR is at least 25% below the channel median "
+                    "among videos with 300+ impressions. Review title and thumbnail together."
                 )
-                st.markdown("**Performance diagnosis**")
                 st.write(
-                    "The video is receiving impressions but fewer viewers are clicking "
-                    "than comparable channel videos. Test a clearer single visual idea, "
-                    "stronger subject separation and 2–4 large words; also review the title."
+                    "The video has received enough impressions for a comparison, but a "
+                    "smaller share of impressions became views. Consider a clearer visual "
+                    "promise, stronger subject separation and a more specific title."
                 )
 
             st.markdown("### Suggested new thumbnail design")
-            st.markdown(f"**Main visual:** {idea['subject']}")
-            st.markdown(f"**RYAN character:** {idea['character']}")
-            st.markdown(f"**Suggested thumbnail text:** `{idea['short_text']}`")
-            st.markdown(f"**Layout:** {idea['layout']}")
-            st.markdown(f"**Brand style:** {idea['palette']}")
-            st.caption("This is advice only. The app will not generate or change any YouTube thumbnail.")
+            st.markdown(f'**Main visual:** {idea["subject"]}')
+            st.markdown(f'**RYAN character:** {idea["character"]}')
+            st.markdown(f'**Suggested thumbnail text:** `{idea["short_text"]}`')
+            st.markdown(f'**Layout:** {idea["layout"]}')
+            st.markdown(f'**Brand style:** {idea["palette"]}')
+            st.caption("Advice only. This app does not generate or change any YouTube thumbnail.")
 
 
-# --------------------------------------------------
-# MAIN MENU AND APP PAGES
-# --------------------------------------------------
-st.sidebar.title("MAIN MENU")
+# ==================================================
+# MAIN MENU
+# ==================================================
 section = st.sidebar.radio(
     "Select Section",
     [
-        "Dashboard",
-        "RYAN FINANCE",
-        "RYAN PSYCHOLOGY",
-        "Daily Channel Audit",
-        "Video Performance Analysis",
-        "Warnings & Approvals",
-        "Thumbnail Manager",
-        "All Prompts Library",
-        "Performance History",
+        "Dashboard", "RYAN FINANCE", "RYAN PSYCHOLOGY",
+        "Daily Channel Audit", "Video Performance Analysis",
+        "Warnings & Approvals", "Thumbnail Manager",
+        "All Prompts Library", "Performance History",
         "Settings & Connections",
     ],
 )
 
 if section == "Dashboard":
     st.header("Main Dashboard")
-    col1, col2 = st.columns(2)
-    with col1:
+    c1, c2 = st.columns(2)
+    with c1:
         st.subheader("💰 RYAN FINANCE")
         show_channel("finance")
-    with col2:
+    with c2:
         st.subheader("🧠 RYAN PSYCHOLOGY")
         show_channel("psychology")
 
@@ -911,62 +859,49 @@ elif section == "RYAN PSYCHOLOGY":
 elif section == "Daily Channel Audit":
     st.header("📊 Daily Channel Audit")
     st.write("Fetch current channel performance and save a daily snapshot.")
-    st.warning(
-        "This audit only reads YouTube data. It does not change your videos "
-        "or channel settings."
-    )
-    if st.button(
-        "RUN DAILY AUDIT — BOTH CHANNELS",
-        type="primary",
-        use_container_width=True,
-    ):
-        for channel_key in CHANNELS:
+    st.warning("This audit only reads YouTube data. It does not change videos or channel settings.")
+    if st.button("RUN DAILY AUDIT — BOTH CHANNELS", type="primary", use_container_width=True):
+        for key in CHANNELS:
             try:
-                with st.spinner(f"Auditing {CHANNELS[channel_key]}..."):
-                    result = run_channel_audit(channel_key)
-                st.session_state.audit_results[channel_key] = result
-                st.success(f'{CHANNELS[channel_key]} audit completed and saved.')
+                with st.spinner(f"Auditing {CHANNELS[key]}..."):
+                    result = run_channel_audit(key)
+                st.session_state.audit_results[key] = result
+                st.success(f'{CHANNELS[key]} audit completed and saved.')
             except Exception as exc:
-                st.error(f'{CHANNELS[channel_key]} audit failed: {exc}')
-
-    for channel_key in CHANNELS:
-        audit = st.session_state.audit_results.get(channel_key)
-        if audit:
+                st.error(f'{CHANNELS[key]} audit failed: {exc}')
+    for key in CHANNELS:
+        result = st.session_state.audit_results.get(key)
+        if result:
             st.divider()
-            display_audit(audit)
+            display_audit(result)
 
 elif section == "Video Performance Analysis":
     st.header("🎬 Video Performance Analysis")
-    st.write("Analyze the latest videos using views, likes and comments.")
-    st.warning("This section only reads public video statistics. It does not edit videos.")
-    if st.button(
-        "ANALYZE BOTH CHANNELS",
-        type="primary",
-        use_container_width=True,
-    ):
-        for channel_key in CHANNELS:
+    st.write("Analyze latest videos using views, likes and comments.")
+    st.warning("Read-only analysis. It does not edit videos.")
+    if st.button("ANALYZE BOTH CHANNELS", type="primary", use_container_width=True):
+        for key in CHANNELS:
             try:
-                with st.spinner(f'Analyzing {CHANNELS[channel_key]} videos...'):
-                    result = run_video_analysis(channel_key)
-                st.session_state.video_analysis_results[channel_key] = result
-                st.success(f'{CHANNELS[channel_key]} analysis completed.')
+                with st.spinner(f'Analyzing {CHANNELS[key]}...'):
+                    result = run_video_analysis(key)
+                st.session_state.video_analysis_results[key] = result
+                st.success(f'{CHANNELS[key]} analysis completed.')
             except Exception as exc:
-                st.error(f'{CHANNELS[channel_key]} analysis failed: {exc}')
-
-    for channel_key in CHANNELS:
-        analysis = st.session_state.video_analysis_results.get(channel_key)
-        if analysis:
+                st.error(f'{CHANNELS[key]} analysis failed: {exc}')
+    for key in CHANNELS:
+        result = st.session_state.video_analysis_results.get(key)
+        if result:
             st.divider()
-            display_video_analysis(analysis)
+            display_video_analysis(result)
 
 elif section == "Warnings & Approvals":
     st.header("⚠️ Warnings & Approvals")
     st.warning("No YouTube changes will be made without your explicit approval.")
-    st.info("Thumbnail Manager only reports flagged videos and written redesign ideas. It does not generate or update thumbnails.")
+    st.info("Thumbnail Manager provides warnings and written redesign ideas only.")
 
 elif section == "Thumbnail Manager":
     st.header("🖼️ Thumbnail Manager")
-    st.caption("Manage thumbnails for both YouTube channels.")
+    st.caption("Read-only thumbnail and performance review for both channels.")
     tab1, tab2 = st.tabs(["💰 RYAN FINANCE", "🧠 RYAN PSYCHOLOGY"])
     with tab1:
         display_thumbnail_manager("finance")
@@ -981,24 +916,17 @@ elif section == "Performance History":
     st.header("📈 Performance History")
     try:
         history = (
-            supabase.table("daily_audit_history")
-            .select("*")
-            .order("audit_date", desc=True)
-            .limit(50)
-            .execute()
+            supabase.table("daily_audit_history").select("*")
+            .order("audit_date", desc=True).limit(50).execute()
         )
         if history.data:
             for item in history.data:
-                channel_name = CHANNELS.get(
-                    item["channel_key"], item["channel_key"]
-                )
-                st.write(f'**{channel_name}** — {item["audit_date"]}')
-                col1, col2, col3 = st.columns(3)
-                col1.metric(
-                    "Subscribers", f'{int(item.get("subscribers", 0)):,}'
-                )
-                col2.metric("Views", f'{int(item.get("total_views", 0)):,}')
-                col3.metric("Videos", f'{int(item.get("video_count", 0)):,}')
+                name = CHANNELS.get(item["channel_key"], item["channel_key"])
+                st.write(f'**{name}** — {item["audit_date"]}')
+                c1, c2, c3 = st.columns(3)
+                c1.metric("Subscribers", f'{int(item.get("subscribers", 0)):,}')
+                c2.metric("Views", f'{int(item.get("total_views", 0)):,}')
+                c3.metric("Videos", f'{int(item.get("video_count", 0)):,}')
                 st.divider()
         else:
             st.info("No audit history yet. Run your first Daily Channel Audit.")
