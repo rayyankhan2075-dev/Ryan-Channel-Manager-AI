@@ -877,12 +877,14 @@ def get_thumbnail_ctr_map(channel_key):
 
 
 def gemini_video_review(channel_key, video, thumbnail_image, analytics, reach):
-    """Review actual metadata and thumbnail with Gemini; never changes YouTube."""
+    """Review actual metadata and thumbnail with Gemini using bounded retries."""
     api_key = GEMINI_API_KEY
     if not api_key:
         return None, "GOOGLE_GEMINI_API_KEY is missing from Streamlit secrets."
+
     import base64
     import json
+
     prompt = f"""
 You are a rigorous YouTube channel packaging and SEO auditor. Review this real video from {CHANNELS[channel_key]}.
 Channel niche: {'finance and economics documentary explainers' if channel_key == 'finance' else 'human psychology and behavior explainers'}.
@@ -892,61 +894,86 @@ Return ONLY valid JSON with keys: overall_status ("problem" or "no_clear_problem
 Do not recommend misleading clickbait, false claims, keyword stuffing, or generic unrelated tags. Keep title alternatives faithful to the actual video topic. For thumbnail concept, describe clear subject, focal hierarchy, composition, contrast, and minimal text.
 
 REAL VIDEO DATA:
-Title: {video.get('title','')}
-Description: {video.get('description','')[:5000]}
+Title: {video.get('title', '')}
+Description: {video.get('description', '')[:5000]}
 Tags: {json.dumps(video.get('tags', []), ensure_ascii=False)}
 Views lifetime: {video.get('views', 0)}
-Published: {video.get('published','')}
+Published: {video.get('published', '')}
 Analytics period: {json.dumps(analytics or {}, ensure_ascii=False)}
 Thumbnail performance: {json.dumps(reach or {}, ensure_ascii=False)}
 """
+
     parts = [{"text": prompt}]
     if thumbnail_image is not None:
         image_buffer = BytesIO()
         thumbnail_image.convert("RGB").save(image_buffer, format="JPEG", quality=88)
-        parts.append({"inline_data": {
-            "mime_type": "image/jpeg",
-            "data": base64.b64encode(image_buffer.getvalue()).decode("ascii")
-        }})
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
+        parts.append({
+            "inline_data": {
+                "mime_type": "image/jpeg",
+                "data": base64.b64encode(image_buffer.getvalue()).decode("ascii")
+            }
+        })
+
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/"
+        "models/gemini-3.5-flash-lite:generateContent"
+    )
     request_body = {
         "contents": [{"parts": parts}],
-        "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
+        "generationConfig": {
+            "temperature": 0.2,
+            "responseMimeType": "application/json"
+        }
     }
-    # Gemini can temporarily return 429/5xx during busy periods. Retry with
-    # increasing waits instead of immediately marking the video as failed.
+
     retryable_statuses = {429, 500, 502, 503, 504}
-    last_error = None
-    for attempt in range(4):
+    wait_schedule = [10, 20, 40, 60, 90]
+    response = None
+
+    for attempt in range(6):
         try:
             response = requests.post(
                 url,
                 headers={"x-goog-api-key": api_key},
                 json=request_body,
-                timeout=90,
+                timeout=120
             )
-            if response.status_code in retryable_statuses:
-                response.raise_for_status()
-            response.raise_for_status()
-            break
-        except requests.exceptions.HTTPError as exc:
-            last_error = exc
-            status_code = exc.response.status_code if exc.response is not None else None
-            if status_code not in retryable_statuses or attempt == 3:
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+            if attempt == 5:
                 raise
-        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
-            last_error = exc
-            if attempt == 3:
-                raise
-        time.sleep((3, 7, 15)[attempt])
-    else:
-        raise RuntimeError(f"Gemini request failed after retries: {last_error}")
-    payload = response.json()
-    text_out = payload["candidates"][0]["content"]["parts"][0]["text"]
-    # Tolerate occasional fenced JSON despite responseMimeType.
-    text_out = re.sub(r"^```(?:json)?\s*|\s*```$", "", text_out.strip(), flags=re.I)
-    return json.loads(text_out), "AI review completed using supplied video data and thumbnail."
+            time.sleep(wait_schedule[attempt])
+            continue
 
+        if response.status_code in retryable_statuses:
+            if attempt == 5:
+                response.raise_for_status()
+            retry_after = response.headers.get("Retry-After")
+            try:
+                wait_seconds = float(retry_after)
+            except (TypeError, ValueError):
+                wait_seconds = wait_schedule[attempt]
+            time.sleep(min(max(wait_seconds, 5), 120))
+            continue
+
+        response.raise_for_status()
+        break
+
+    if response is None:
+        raise RuntimeError("Gemini did not return a response after automatic retries.")
+
+    payload = response.json()
+    try:
+        text_out = payload["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(f"Gemini returned an unexpected response: {payload}") from exc
+
+    text_out = re.sub(
+        r"^```(?:json)?\s*|\s*```$",
+        "",
+        text_out.strip(),
+        flags=re.I
+    )
+    return json.loads(text_out), "AI review completed using supplied video data and thumbnail."
 
 def scan_video_seo_channel(channel_key):
     youtube, channel_data = get_youtube_service(channel_key)
@@ -990,6 +1017,8 @@ def scan_video_seo_channel(channel_key):
         item["review_failed"] = review is None
         reviewed.append(item)
         progress.progress(index / len(videos), text=f"Reviewed {index} of {len(videos)} videos")
+        if index < len(videos):
+            time.sleep(5)
     progress.empty()
     result = {
         "channel_name": CHANNELS[channel_key],
@@ -1005,12 +1034,14 @@ def scan_video_seo_channel(channel_key):
     return result
 
 
+
 def retry_failed_video_reviews(channel_key):
-    """Retry only failed reviews from the saved scan; keep successful reviews intact."""
+    """Retry only failed reviews; retain all successful reviews from the saved scan."""
     result = st.session_state.video_seo_results.get(channel_key)
     if not result:
         return None
-    failed_videos = [v for v in result["videos"] if v.get("review_failed")]
+
+    failed_videos = [v for v in result.get("videos", []) if v.get("review_failed")]
     total = len(failed_videos)
     if not total:
         return result
@@ -1022,39 +1053,46 @@ def retry_failed_video_reviews(channel_key):
             image_obj = fetch_thumbnail(video.get("thumbnail_url"))
         except Exception as exc:
             video["thumbnail_error"] = str(exc)
+
         try:
             review, status = gemini_video_review(
                 channel_key,
                 video,
                 image_obj,
                 video.get("analytics", {}),
-                video.get("reach", {}),
+                video.get("reach", {})
             )
             video["ai_review"] = review
             video["review_status"] = status
-            video["has_problem"] = bool(review and review.get("overall_status") == "problem")
+            video["has_problem"] = bool(
+                review and review.get("overall_status") == "problem"
+            )
             video["review_failed"] = review is None
         except Exception as exc:
             video["ai_review"] = None
             video["review_status"] = f"AI review failed after automatic retries: {exc}"
             video["has_problem"] = False
             video["review_failed"] = True
+
         if image_obj is not None:
             buf = BytesIO()
             image_obj.save(buf, format="JPEG", quality=88)
             video["thumbnail_bytes"] = buf.getvalue()
+
         progress.progress(index / total, text=f"Retried {index} of {total} failed videos")
-        # Space requests apart to reduce the chance of another temporary overload.
         if index < total:
-            time.sleep(2)
+            time.sleep(5)
 
     progress.empty()
-    result["videos_with_problems"] = sum(1 for v in result["videos"] if v.get("has_problem"))
-    result["review_failures"] = sum(1 for v in result["videos"] if v.get("review_failed"))
+    result["videos_with_problems"] = sum(
+        1 for v in result["videos"] if v.get("has_problem")
+    )
+    result["review_failures"] = sum(
+        1 for v in result["videos"] if v.get("review_failed")
+    )
     result["videos_total"] = len(result["videos"])
     st.session_state.video_seo_results[channel_key] = result
     return result
-
 
 def display_video_seo_manager(channel_key):
     st.header(f"🔎 {CHANNELS[channel_key]} — Video SEO Manager")
@@ -1092,7 +1130,12 @@ def display_video_seo_manager(channel_key):
     problems = [v for v in result["videos"] if v["has_problem"]]
     failures = [v for v in result["videos"] if v["review_failed"]]
     if failures:
-        if st.button(f"RETRY FAILED REVIEWS — {len(failures)} VIDEOS", key=f"seo_retry_failed_{channel_key}", type="primary", use_container_width=True):
+        if st.button(
+            f"RETRY FAILED REVIEWS — {len(failures)} VIDEOS",
+            key=f"seo_retry_failed_{channel_key}",
+            type="primary",
+            use_container_width=True
+        ):
             try:
                 with st.spinner("Retrying only failed videos. Successful reviews will be kept..."):
                     result = retry_failed_video_reviews(channel_key)
@@ -1190,7 +1233,7 @@ def daily_video_system():
                 if st.button(f"GENERATE 5-STEP PACKAGE — {CHANNELS[key]}", key=f"generate_daily_{key}", type="primary"):
                     try:
                         with st.spinner("Generating today's production package..."):
-                            r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent", headers={"x-goog-api-key": GEMINI_API_KEY}, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=120)
+                            r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", params={"key": GEMINI_API_KEY}, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=120)
                             r.raise_for_status()
                             st.session_state.daily_outputs[key] = r.json()["candidates"][0]["content"]["parts"][0]["text"]
                     except Exception as exc:
