@@ -31,7 +31,6 @@ st.caption("Two-Channel YouTube Management Studio")
 # --------------------------------------------------
 
 SCOPES = [
-    "https://www.googleapis.com/auth/youtube",
     "https://www.googleapis.com/auth/youtube.readonly",
     "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
@@ -46,6 +45,7 @@ CLIENT_ID = st.secrets["google"]["client_id"]
 CLIENT_SECRET = st.secrets["google"]["client_secret"]
 SUPABASE_URL = st.secrets["supabase"]["url"]
 SUPABASE_KEY = st.secrets["supabase"]["service_role_key"]
+GEMINI_API_KEY = st.secrets.get("GOOGLE_GEMINI_API_KEY", st.secrets.get("supabase", {}).get("GOOGLE_GEMINI_API_KEY", ""))
 
 CLIENT_CONFIG = {
     "web": {
@@ -71,6 +71,7 @@ for key, default in {
     "thumbnail_videos": {},
     "thumbnail_drafts": {},
     "video_seo_results": {},
+    "daily_outputs": {},
 }.items():
     if key not in st.session_state:
         st.session_state[key] = default
@@ -159,36 +160,45 @@ def save_refresh_token(channel_key, refresh_token):
 
 def load_channel(channel_key):
     if channel_key in st.session_state.connected_channels:
-        return st.session_state.connected_channels[channel_key]
-
-    response = supabase.table("youtube_connections").select(
-        "refresh_token"
-    ).eq("channel_key", channel_key).execute()
-
-    if not response.data:
+        cached = st.session_state.connected_channels[channel_key]
+        credentials = cached.get("credentials")
+        try:
+            if credentials and credentials.expired and credentials.refresh_token:
+                credentials.refresh(Request())
+            return cached
+        except Exception as exc:
+            st.session_state.connected_channels.pop(channel_key, None)
+            st.session_state[f"connection_error_{channel_key}"] = str(exc)
+            return None
+    try:
+        response = supabase.table("youtube_connections").select(
+            "refresh_token"
+        ).eq("channel_key", channel_key).execute()
+        if not response.data or not response.data[0].get("refresh_token"):
+            return None
+        credentials = Credentials(
+            token=None,
+            refresh_token=response.data[0]["refresh_token"],
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=CLIENT_ID,
+            client_secret=CLIENT_SECRET,
+            scopes=SCOPES
+        )
+        credentials.refresh(Request())
+        youtube = build("youtube", "v3", credentials=credentials)
+        result = youtube.channels().list(
+            part="snippet,statistics,contentDetails", mine=True
+        ).execute()
+        if not result.get("items"):
+            return None
+        data = {"credentials": credentials, "info": result["items"][0]}
+        st.session_state.connected_channels[channel_key] = data
+        st.session_state.pop(f"connection_error_{channel_key}", None)
+        return data
+    except Exception as exc:
+        st.session_state.connected_channels.pop(channel_key, None)
+        st.session_state[f"connection_error_{channel_key}"] = str(exc)
         return None
-
-    credentials = Credentials(
-        token=None,
-        refresh_token=response.data[0]["refresh_token"],
-        token_uri="https://oauth2.googleapis.com/token",
-        client_id=CLIENT_ID,
-        client_secret=CLIENT_SECRET,
-        scopes=SCOPES
-    )
-    credentials.refresh(Request())
-    youtube = build("youtube", "v3", credentials=credentials)
-
-    result = youtube.channels().list(
-        part="snippet,statistics,contentDetails", mine=True
-    ).execute()
-
-    if not result.get("items"):
-        return None
-
-    data = {"credentials": credentials, "info": result["items"][0]}
-    st.session_state.connected_channels[channel_key] = data
-    return data
 
 
 # --------------------------------------------------
@@ -248,13 +258,15 @@ def get_youtube_service(channel_key):
     data = load_channel(channel_key)
     if not data:
         return None, None
-
     credentials = data["credentials"]
-    if credentials.expired and credentials.refresh_token:
-        credentials.refresh(Request())
-
-    youtube = build("youtube", "v3", credentials=credentials)
-    return youtube, data
+    try:
+        if credentials.expired and credentials.refresh_token:
+            credentials.refresh(Request())
+        return build("youtube", "v3", credentials=credentials), data
+    except Exception as exc:
+        st.session_state.connected_channels.pop(channel_key, None)
+        st.session_state[f"connection_error_{channel_key}"] = str(exc)
+        return None, None
 
 
 def get_latest_videos(youtube, channel_data, limit=None):
@@ -395,9 +407,9 @@ def run_video_analysis(channel_key):
     if not youtube or not channel_data:
         raise Exception("Channel is not connected.")
 
-    videos = get_latest_videos(youtube, channel_data, limit=50)
+    videos = get_latest_videos(youtube, channel_data, limit=None)
     if not videos:
-        raise Exception("No public videos found for analysis.")
+        raise Exception("No uploaded videos found for analysis.")
 
     average_views = sum(v["views"] for v in videos) / len(videos)
     by_views = sorted(videos, key=lambda v: v["views"], reverse=True)
@@ -668,7 +680,10 @@ def show_channel(channel_key):
             st.write("Subscribers:", stats.get("subscriberCount", "Hidden"))
             st.write("Total views:", stats.get("viewCount", "0"))
         else:
-            st.warning("Not connected yet.")
+            if st.session_state.get(f"connection_error_{channel_key}"):
+                st.error("Saved Google connection is invalid or expired. Please reconnect this channel in Settings & Connections.")
+            else:
+                st.warning("Not connected yet.")
     except Exception as e:
         st.error(f"Could not load channel: {e}")
 
@@ -766,9 +781,9 @@ def get_video_analytics_map(channel_key, days=90):
     if not youtube or not channel_data:
         return {}, "Channel is not connected."
     credentials = channel_data["credentials"]
-    if credentials.expired and credentials.refresh_token:
-        credentials.refresh(Request())
     try:
+        if credentials.expired and credentials.refresh_token:
+            credentials.refresh(Request())
         analytics = build("youtubeAnalytics", "v2", credentials=credentials)
         from datetime import timedelta
         end_day = date.today() - timedelta(days=3)  # allow normal analytics processing delay
@@ -809,9 +824,9 @@ def get_thumbnail_ctr_map(channel_key):
     if not youtube or not channel_data:
         return {}, "Channel is not connected."
     credentials = channel_data["credentials"]
-    if credentials.expired and credentials.refresh_token:
-        credentials.refresh(Request())
     try:
+        if credentials.expired and credentials.refresh_token:
+            credentials.refresh(Request())
         reporting = build("youtubereporting", "v1", credentials=credentials)
         jobs = reporting.jobs().list().execute().get("jobs", [])
         reach_job = next((j for j in jobs if j.get("reportTypeId") == "channel_reach_basic_a1"), None)
@@ -862,7 +877,7 @@ def get_thumbnail_ctr_map(channel_key):
 
 def gemini_video_review(channel_key, video, thumbnail_image, analytics, reach):
     """Review actual metadata and thumbnail with Gemini; never changes YouTube."""
-    api_key = st.secrets.get("GOOGLE_GEMINI_API_KEY", "")
+    api_key = GEMINI_API_KEY
     if not api_key:
         return None, "GOOGLE_GEMINI_API_KEY is missing from Streamlit secrets."
     import base64
@@ -974,7 +989,7 @@ def display_video_seo_manager(channel_key):
     if not load_channel(channel_key):
         st.error(f"{CHANNELS[channel_key]} is not connected.")
         return
-    if not st.secrets.get("GOOGLE_GEMINI_API_KEY", ""):
+    if not GEMINI_API_KEY:
         st.error("GOOGLE_GEMINI_API_KEY is missing in Streamlit secrets. Add it to enable the detailed AI review.")
         return
     if st.button(f"SCAN ALL VIDEOS — {CHANNELS[channel_key]}", key=f"seo_scan_{channel_key}", type="primary", use_container_width=True):
@@ -1047,32 +1062,66 @@ def display_video_seo_manager(channel_key):
 
 
 # --------------------------------------------------
-# SIDEBAR
+# DAILY VIDEO SYSTEM + PROMPT LIBRARY
 # --------------------------------------------------
+FINANCE_CATEGORIES = ["Stock Market & Stocks", "Macroeconomics & Central Banks", "Government Debt, Bonds & Credit Markets", "Inflation, Banking & Financial Crises", "Global Economy, Currencies & Geopolitical Finance", "Corporate Finance, Business & AI Economics"]
+PSYCHOLOGY_CATEGORIES = ["Human Behavior & Social Psychology", "Personality & Identity Psychology", "Intelligence, Brain & Cognitive Psychology", "Habits, Motivation & Behavioral Change", "Emotional Psychology & Relationships", "Mental Wellbeing, Resilience & Self-Development"]
 
+def get_categories(channel_key):
+    return FINANCE_CATEGORIES if channel_key == "finance" else PSYCHOLOGY_CATEGORIES
+
+def get_daily_prompt(channel_key, category, uploaded_titles):
+    if channel_key == "finance":
+        character = "Permanent RYAN FINANCE character: minimalist stickman, perfectly circular black outline head, two dot eyes, tiny curved mouth, slim torso, thin line arms and legs; consistent proportions. Clean white/off-white hand-drawn editorial finance visuals. Thumbnail palette dark red, black and white/off-white only."
+        niche = "finance, stocks, macroeconomics, central banks, debt, banking, crises, global economy, business and AI economics"
+    else:
+        character = "Permanent RYAN PSYCHOLOGY character: cute young male cartoon, round face, short thick black messy side-swept fringe, dot eyes, tiny smile, oversized white pullover hoodie with raised hood and two drawstrings, white trousers and rounded white shoes; minimalist black-and-white 2D."
+        niche = "human behavior, personality, cognition, habits, motivation, emotions, relationships and mental wellbeing"
+    titles = "\n".join("- " + x.strip() for x in uploaded_titles.splitlines() if x.strip()) or "No uploaded titles provided."
+    return f"""You are the senior original documentary producer for {CHANNELS[channel_key]}, an English-language faceless YouTube channel about {niche}.\n\nTODAY'S CATEGORY: {category}. Generate exactly 2 distinct high-potential topic candidates in this category, assess search demand and viewer curiosity without inventing live trend statistics, then choose the stronger one. Avoid duplicates of the uploaded titles below.\n\nProduce these 5 steps: (1) one selected topic and accurate angle; (2) complete original voice-over script with hook, narrative and conclusion; (3) visual prompts paired with script segments by information beats, each voice segment at most 150 characters; (4) complete SEO title, description, relevant tags and hashtags; (5) one detailed 16:9 thumbnail image prompt. Apply this character/style rule: {character}\n\nDo not fabricate facts, numbers, quotations or sources. Flag claims needing verification. Do not promise virality or copy competitors.\n\nUPLOADED TITLES — AVOID REPEATING: \n{titles}"""
+
+def render_prompt_library(channel_key):
+    categories = get_categories(channel_key)
+    st.subheader(CHANNELS[channel_key])
+    st.markdown("**Topic Finder — exactly 12 topics**")
+    st.code(f"Find exactly 12 original, search-focused documentary topics for {CHANNELS[channel_key]}: 6 categories × 2 topics each. Categories: {', '.join(categories)}. Prioritize current relevance, search demand and viewer curiosity. Do not invent trend data or guarantee virality. Do not repeat uploaded titles. Output with no category headings and include a paste area for existing titles.", language="text")
+    st.markdown("**Daily 5-step production prompt**")
+    st.code(get_daily_prompt(channel_key, get_categories(channel_key)[date.today().toordinal() % 6], ""), language="text")
+
+def daily_video_system():
+    st.header("Daily Channel Video System")
+    st.caption("One category per day, rotating through six categories; then the cycle repeats.")
+    tabs = st.tabs(["💰 RYAN FINANCE", "🧠 RYAN PSYCHOLOGY"])
+    for key, tab in zip(["finance", "psychology"], tabs):
+        with tab:
+            category = get_categories(key)[date.today().toordinal() % 6]
+            st.subheader(CHANNELS[key])
+            st.write(f"Today's category: **{category}**")
+            uploaded = st.text_area("Paste already-uploaded titles (one per line) to avoid duplicates", key=f"uploaded_titles_{key}", height=120)
+            prompt = get_daily_prompt(key, category, uploaded)
+            st.text_area("Complete production prompt", value=prompt, key=f"production_prompt_{key}", height=380)
+            if GEMINI_API_KEY:
+                if st.button(f"GENERATE 5-STEP PACKAGE — {CHANNELS[key]}", key=f"generate_daily_{key}", type="primary"):
+                    try:
+                        with st.spinner("Generating today's production package..."):
+                            r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", params={"key": GEMINI_API_KEY}, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=120)
+                            r.raise_for_status()
+                            st.session_state.daily_outputs[key] = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+                    except Exception as exc:
+                        st.error(f"Generation failed: {exc}")
+                if st.session_state.daily_outputs.get(key):
+                    st.markdown(st.session_state.daily_outputs[key])
+            else:
+                st.info("Gemini key is optional. Copy this prompt and use it with your preferred AI tool.")
+
+
+# --------------------------------------------------
+# FINAL SEVEN-SECTION MENU
+# --------------------------------------------------
 st.sidebar.title("MAIN MENU")
-section = st.sidebar.radio(
-    "Select Section",
-    [
-        "Dashboard",
-        "RYAN FINANCE",
-        "RYAN PSYCHOLOGY",
-        "Daily Channel Audit",
-        "Video Performance Analysis",
-        "Warnings & Approvals",
-        "Video SEO Manager",
-        "All Prompts Library",
-        "Performance History",
-        "Settings & Connections"
-    ]
-)
+section = st.sidebar.radio("Select Section", ["Main Dashboard", "Video SEO Manager", "Video Performance", "Daily Channel Video System", "All Prompts Library", "Performance History", "Settings & Connections"])
 
-
-# --------------------------------------------------
-# DASHBOARD
-# --------------------------------------------------
-
-if section == "Dashboard":
+if section == "Main Dashboard":
     st.header("Main Dashboard")
     c1, c2 = st.columns(2)
     with c1:
@@ -1081,117 +1130,101 @@ if section == "Dashboard":
     with c2:
         st.subheader("🧠 RYAN PSYCHOLOGY")
         show_channel("psychology")
-
-
-elif section == "RYAN FINANCE":
-    st.header("💰 RYAN FINANCE")
-    st.info("Topic Finder, Scripts, Visuals and Video SEO")
-    show_channel("finance")
-
-
-elif section == "RYAN PSYCHOLOGY":
-    st.header("🧠 RYAN PSYCHOLOGY")
-    st.info("Psychology Topics, Scripts, Visuals and Video SEO")
-    show_channel("psychology")
-
-
-elif section == "Daily Channel Audit":
-    st.header("📊 Daily Channel Audit")
-    st.write("Fetch current channel performance and save a daily snapshot.")
-    st.warning(
-        "This audit only reads YouTube data. It does not change your videos "
-        "or channel settings."
-    )
-    if st.button("RUN DAILY AUDIT — BOTH CHANNELS",
-                 type="primary", use_container_width=True):
-        for channel_key in CHANNELS:
+    st.divider()
+    st.subheader("Daily Channel Audit")
+    if st.button("RUN DAILY AUDIT — BOTH CHANNELS", type="primary", use_container_width=True):
+        for key in CHANNELS:
             try:
-                with st.spinner(f"Auditing {CHANNELS[channel_key]}..."):
-                    result = run_channel_audit(channel_key)
-                    st.session_state.audit_results[channel_key] = result
-                st.success(f'{CHANNELS[channel_key]} audit completed and saved.')
+                with st.spinner(f"Auditing {CHANNELS[key]}..."):
+                    audit = run_channel_audit(key)
+                    st.session_state.audit_results[key] = audit
+                st.success(f"{CHANNELS[key]} audit completed and saved.")
             except Exception as exc:
-                st.error(f'{CHANNELS[channel_key]} audit failed: {exc}')
-    for channel_key in CHANNELS:
-        audit = st.session_state.audit_results.get(channel_key)
-        if audit:
-            st.divider()
-            display_audit(audit)
-
-
-elif section == "Video Performance Analysis":
-    st.header("🎬 Video Performance Analysis")
-    st.write("Analyze the latest videos using views, likes and comments.")
-    st.warning(
-        "This section only reads public video statistics. It does not edit videos."
-    )
-    if st.button("ANALYZE BOTH CHANNELS",
-                 type="primary", use_container_width=True):
-        for channel_key in CHANNELS:
-            try:
-                with st.spinner(f'Analyzing {CHANNELS[channel_key]} videos...'):
-                    result = run_video_analysis(channel_key)
-                    st.session_state.video_analysis_results[channel_key] = result
-                st.success(f'{CHANNELS[channel_key]} analysis completed.')
-            except Exception as exc:
-                st.error(f'{CHANNELS[channel_key]} analysis failed: {exc}')
-    for channel_key in CHANNELS:
-        analysis = st.session_state.video_analysis_results.get(channel_key)
-        if analysis:
-            st.divider()
-            display_video_analysis(analysis)
-
-
-elif section == "Warnings & Approvals":
-    st.header("⚠️ Warnings & Approvals")
-    st.warning("No YouTube changes will be made without your explicit approval.")
-    st.info("Video SEO Manager is read-only. It provides recommendations only; no YouTube metadata or thumbnails are changed.")
-
+                st.error(f"{CHANNELS[key]} audit failed: {exc}")
+    for key in CHANNELS:
+        if st.session_state.audit_results.get(key):
+            display_audit(st.session_state.audit_results[key])
 
 elif section == "Video SEO Manager":
-    st.header("🔎 Video SEO Manager")
-    st.caption("Full-channel scan for title, description, tags and thumbnail issues.")
+    st.header("Video SEO Manager")
+    st.caption("Scans every uploaded video. Only evidence-backed issues are displayed. Read-only: no YouTube changes.")
     tab1, tab2 = st.tabs(["💰 RYAN FINANCE", "🧠 RYAN PSYCHOLOGY"])
-    with tab1:
-        display_video_seo_manager("finance")
-    with tab2:
-        display_video_seo_manager("psychology")
+    with tab1: display_video_seo_manager("finance")
+    with tab2: display_video_seo_manager("psychology")
 
+elif section == "Video Performance":
+    st.header("Video Performance")
+    st.caption("All uploaded videos, with public statistics and available YouTube Analytics. No edits are made.")
+    if st.button("ANALYZE ALL VIDEOS — BOTH CHANNELS", type="primary", use_container_width=True):
+        for key in CHANNELS:
+            try:
+                with st.spinner(f"Analyzing {CHANNELS[key]}..."):
+                    st.session_state.video_analysis_results[key] = run_video_analysis(key)
+                st.success(f"{CHANNELS[key]} analysis completed.")
+            except Exception as exc:
+                st.error(f"{CHANNELS[key]} analysis failed: {exc}")
+    for key in CHANNELS:
+        result = st.session_state.video_analysis_results.get(key)
+        if result:
+            st.divider()
+            display_video_analysis(result)
+            analytics, status = get_video_analytics_map(key, days=90)
+            st.caption(status)
+            reach, reach_status = get_thumbnail_ctr_map(key)
+            st.caption(reach_status)
+            if analytics or reach:
+                st.markdown("**Available per-video reach and 90-day Analytics**")
+                for v in result["videos"]:
+                    m = analytics.get(v["id"], {})
+                    r = reach.get(v["id"], {})
+                    if m or r:
+                        parts = [v["title"]]
+                        if m:
+                            parts.append(f"90-day views: {m.get('period_views', 0):,.0f}")
+                            parts.append(f"average view duration: {m.get('average_view_duration', 0):.0f} sec")
+                        if r:
+                            parts.append(f"thumbnail impressions: {r.get('impressions', 0):,}")
+                            if r.get("ctr") is not None:
+                                parts.append(f"CTR: {r['ctr']:.2f}%")
+                        st.write(" — ".join(parts))
+
+elif section == "Daily Channel Video System":
+    daily_video_system()
 
 elif section == "All Prompts Library":
     st.header("All Prompts Library")
-    st.info("Your prompt library will be added in a later step.")
-
+    tabs = st.tabs(["💰 RYAN FINANCE", "🧠 RYAN PSYCHOLOGY"])
+    with tabs[0]: render_prompt_library("finance")
+    with tabs[1]: render_prompt_library("psychology")
 
 elif section == "Performance History":
-    st.header("📈 Performance History")
+    st.header("Performance History")
+    st.caption("Saved daily audit history. Existing Supabase records are preserved.")
     try:
-        history = supabase.table("daily_audit_history").select(
-            "*"
-        ).order("audit_date", desc=True).limit(50).execute()
+        history = supabase.table("daily_audit_history").select("*").order("audit_date", desc=True).limit(200).execute()
         if history.data:
             for item in history.data:
-                st.write(
-                    f'**{CHANNELS.get(item["channel_key"], item["channel_key"])}** '
-                    f'— {item["audit_date"]}'
-                )
-                c1, c2, c3 = st.columns(3)
-                c1.metric("Subscribers", f'{int(item.get("subscribers", 0)):,}')
-                c2.metric("Views", f'{int(item.get("total_views", 0)):,}')
-                c3.metric("Videos", f'{int(item.get("video_count", 0)):,}')
+                st.markdown(f"**{CHANNELS.get(item['channel_key'], item['channel_key'])} — {item['audit_date']}**")
+                a, b, c = st.columns(3)
+                a.metric("Subscribers", f"{int(item.get('subscribers', 0)):,}")
+                b.metric("Total views", f"{int(item.get('total_views', 0)):,}")
+                c.metric("Videos", f"{int(item.get('video_count', 0)):,}")
                 st.divider()
-        else:
-            st.info("No audit history yet. Run your first Daily Channel Audit.")
-    except Exception as exc:
-        st.error(f"Could not load performance history: {exc}")
-
+        else: st.info("No audit history yet. Run a Daily Channel Audit from Main Dashboard.")
+    except Exception as exc: st.error(f"Could not load performance history: {exc}")
 
 elif section == "Settings & Connections":
-    st.header("⚙️ Settings & Connections")
-    st.subheader("RYAN FINANCE")
+    st.header("Settings & Connections")
+    st.caption("Reconnect each Google channel separately. Reconnecting does not delete audit history.")
+    st.subheader("💰 RYAN FINANCE")
     connect_button("finance")
     show_channel("finance")
     st.divider()
-    st.subheader("RYAN PSYCHOLOGY")
+    st.subheader("🧠 RYAN PSYCHOLOGY")
     connect_button("psychology")
     show_channel("psychology")
+    st.divider()
+    st.write("Supabase: configured" if SUPABASE_URL and SUPABASE_KEY else "Supabase: configuration missing")
+    st.write("Gemini AI: configured" if GEMINI_API_KEY else "Gemini AI: optional / not configured")
+    st.info("GOOGLE_GEMINI_API_KEY is read from the top level of Streamlit Secrets; the previous [supabase] location is also supported for now.")
+    st.warning("Read-only app: it never changes video titles, descriptions, tags, thumbnails or channel settings.")
