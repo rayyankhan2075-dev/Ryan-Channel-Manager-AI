@@ -907,10 +907,10 @@ Thumbnail performance: {json.dumps(reach or {}, ensure_ascii=False)}
             "mime_type": "image/jpeg",
             "data": base64.b64encode(image_buffer.getvalue()).decode("ascii")
         }})
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
     response = requests.post(
         url,
-        params={"key": api_key},
+        headers={"x-goog-api-key": api_key},
         json={"contents": [{"parts": parts}], "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"}},
         timeout=90,
     )
@@ -1104,7 +1104,7 @@ def daily_video_system():
                 if st.button(f"GENERATE 5-STEP PACKAGE — {CHANNELS[key]}", key=f"generate_daily_{key}", type="primary"):
                     try:
                         with st.spinner("Generating today's production package..."):
-                            r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", params={"key": GEMINI_API_KEY}, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=120)
+                            r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent", headers={"x-goog-api-key": GEMINI_API_KEY}, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=120)
                             r.raise_for_status()
                             st.session_state.daily_outputs[key] = r.json()["candidates"][0]["content"]["parts"][0]["text"]
                     except Exception as exc:
