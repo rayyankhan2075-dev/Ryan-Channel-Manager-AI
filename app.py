@@ -3,6 +3,7 @@ import secrets
 import hmac
 import hashlib
 import re
+import time
 from datetime import date
 from io import BytesIO
 
@@ -908,13 +909,38 @@ Thumbnail performance: {json.dumps(reach or {}, ensure_ascii=False)}
             "data": base64.b64encode(image_buffer.getvalue()).decode("ascii")
         }})
     url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
-    response = requests.post(
-        url,
-        headers={"x-goog-api-key": api_key},
-        json={"contents": [{"parts": parts}], "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"}},
-        timeout=90,
-    )
-    response.raise_for_status()
+    request_body = {
+        "contents": [{"parts": parts}],
+        "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
+    }
+    # Gemini can temporarily return 429/5xx during busy periods. Retry with
+    # increasing waits instead of immediately marking the video as failed.
+    retryable_statuses = {429, 500, 502, 503, 504}
+    last_error = None
+    for attempt in range(4):
+        try:
+            response = requests.post(
+                url,
+                headers={"x-goog-api-key": api_key},
+                json=request_body,
+                timeout=90,
+            )
+            if response.status_code in retryable_statuses:
+                response.raise_for_status()
+            response.raise_for_status()
+            break
+        except requests.exceptions.HTTPError as exc:
+            last_error = exc
+            status_code = exc.response.status_code if exc.response is not None else None
+            if status_code not in retryable_statuses or attempt == 3:
+                raise
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+            last_error = exc
+            if attempt == 3:
+                raise
+        time.sleep((3, 7, 15)[attempt])
+    else:
+        raise RuntimeError(f"Gemini request failed after retries: {last_error}")
     payload = response.json()
     text_out = payload["candidates"][0]["content"]["parts"][0]["text"]
     # Tolerate occasional fenced JSON despite responseMimeType.
@@ -979,6 +1005,57 @@ def scan_video_seo_channel(channel_key):
     return result
 
 
+def retry_failed_video_reviews(channel_key):
+    """Retry only failed reviews from the saved scan; keep successful reviews intact."""
+    result = st.session_state.video_seo_results.get(channel_key)
+    if not result:
+        return None
+    failed_videos = [v for v in result["videos"] if v.get("review_failed")]
+    total = len(failed_videos)
+    if not total:
+        return result
+
+    progress = st.progress(0, text=f"Retrying {total} failed video reviews...")
+    for index, video in enumerate(failed_videos, 1):
+        image_obj = None
+        try:
+            image_obj = fetch_thumbnail(video.get("thumbnail_url"))
+        except Exception as exc:
+            video["thumbnail_error"] = str(exc)
+        try:
+            review, status = gemini_video_review(
+                channel_key,
+                video,
+                image_obj,
+                video.get("analytics", {}),
+                video.get("reach", {}),
+            )
+            video["ai_review"] = review
+            video["review_status"] = status
+            video["has_problem"] = bool(review and review.get("overall_status") == "problem")
+            video["review_failed"] = review is None
+        except Exception as exc:
+            video["ai_review"] = None
+            video["review_status"] = f"AI review failed after automatic retries: {exc}"
+            video["has_problem"] = False
+            video["review_failed"] = True
+        if image_obj is not None:
+            buf = BytesIO()
+            image_obj.save(buf, format="JPEG", quality=88)
+            video["thumbnail_bytes"] = buf.getvalue()
+        progress.progress(index / total, text=f"Retried {index} of {total} failed videos")
+        # Space requests apart to reduce the chance of another temporary overload.
+        if index < total:
+            time.sleep(2)
+
+    progress.empty()
+    result["videos_with_problems"] = sum(1 for v in result["videos"] if v.get("has_problem"))
+    result["review_failures"] = sum(1 for v in result["videos"] if v.get("review_failed"))
+    result["videos_total"] = len(result["videos"])
+    st.session_state.video_seo_results[channel_key] = result
+    return result
+
+
 def display_video_seo_manager(channel_key):
     st.header(f"🔎 {CHANNELS[channel_key]} — Video SEO Manager")
     st.write("Scan every uploaded video and flag only evidence-backed packaging or SEO problems.")
@@ -1014,6 +1091,15 @@ def display_video_seo_manager(channel_key):
         st.caption("YouTube Analytics can have a processing delay; CTR reports may take time to become available after first activation.")
     problems = [v for v in result["videos"] if v["has_problem"]]
     failures = [v for v in result["videos"] if v["review_failed"]]
+    if failures:
+        if st.button(f"RETRY FAILED REVIEWS — {len(failures)} VIDEOS", key=f"seo_retry_failed_{channel_key}", type="primary", use_container_width=True):
+            try:
+                with st.spinner("Retrying only failed videos. Successful reviews will be kept..."):
+                    result = retry_failed_video_reviews(channel_key)
+                st.success(f"Retry finished. {result['review_failures']} videos still need review.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Retry failed: {exc}")
     if not problems and not failures:
         st.success("No clear problems were found in the completed reviews. This is not a guarantee of high CTR or viral reach.")
     elif not problems:
