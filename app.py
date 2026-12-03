@@ -963,17 +963,85 @@ Thumbnail performance: {json.dumps(reach or {}, ensure_ascii=False)}
 
     payload = response.json()
     try:
-        text_out = payload["candidates"][0]["content"]["parts"][0]["text"]
-    except (KeyError, IndexError, TypeError) as exc:
-        raise RuntimeError(f"Gemini returned an unexpected response: {payload}") from exc
+        candidate = payload["candidates"][0]["content"]["parts"]
+        text_out = "\n".join(part.get("text", "") for part in candidate if part.get("text"))
+    except (KeyError, IndexError, TypeError, AttributeError) as exc:
+        detail = payload.get("promptFeedback") or payload.get("error") or "No candidate text returned"
+        raise RuntimeError(f"Gemini returned no usable review text: {detail}") from exc
 
-    text_out = re.sub(
-        r"^```(?:json)?\s*|\s*```$",
-        "",
-        text_out.strip(),
-        flags=re.I
-    )
-    return json.loads(text_out), "AI review completed using supplied video data and thumbnail."
+    def parse_review_json(raw_text):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip(), flags=re.I)
+        try:
+            parsed = json.loads(cleaned)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+        # Recover a JSON object if Gemini added prose or code fences around it.
+        start = cleaned.find("{")
+        if start >= 0:
+            depth = 0
+            in_string = False
+            escaped = False
+            for pos in range(start, len(cleaned)):
+                char = cleaned[pos]
+                if in_string:
+                    if escaped:
+                        escaped = False
+                    elif char == "\\":
+                        escaped = True
+                    elif char == '"':
+                        in_string = False
+                    continue
+                if char == '"':
+                    in_string = True
+                elif char == "{":
+                    depth += 1
+                elif char == "}":
+                    depth -= 1
+                    if depth == 0:
+                        fragment = cleaned[start:pos + 1]
+                        fragment = re.sub(r",\s*([}\]])", r"\1", fragment)
+                        try:
+                            parsed = json.loads(fragment)
+                            if isinstance(parsed, dict):
+                                return parsed
+                        except json.JSONDecodeError:
+                            break
+        raise ValueError("Gemini returned malformed JSON")
+
+    try:
+        review_data = parse_review_json(text_out)
+    except ValueError:
+        # Ask Gemini to repair its own malformed JSON once, without changing the review.
+        repair_body = {
+            "contents": [{"parts": [{"text": (
+                "Convert the following content into one valid JSON object. "
+                "Preserve all information exactly; do not add facts or commentary. "
+                "Return JSON only.\n\n" + text_out[:18000]
+            )}]}],
+            "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}
+        }
+        repair_response = requests.post(
+            url,
+            headers={"x-goog-api-key": api_key},
+            json=repair_body,
+            timeout=120
+        )
+        repair_response.raise_for_status()
+        repair_payload = repair_response.json()
+        try:
+            repair_text = "\n".join(
+                part.get("text", "")
+                for part in repair_payload["candidates"][0]["content"]["parts"]
+                if part.get("text")
+            )
+            review_data = parse_review_json(repair_text)
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise RuntimeError("Gemini returned malformed JSON twice; this video needs another retry.") from exc
+
+    return review_data, "AI review completed using supplied video data and thumbnail."
 
 def scan_video_seo_channel(channel_key):
     youtube, channel_data = get_youtube_service(channel_key)
