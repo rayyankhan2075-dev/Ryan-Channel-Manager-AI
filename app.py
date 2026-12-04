@@ -1261,58 +1261,262 @@ def display_video_seo_manager(channel_key):
 # --------------------------------------------------
 # DAILY VIDEO SYSTEM + PROMPT LIBRARY
 # --------------------------------------------------
-FINANCE_CATEGORIES = ["Stock Market & Stocks", "Macroeconomics & Central Banks", "Government Debt, Bonds & Credit Markets", "Inflation, Banking & Financial Crises", "Global Economy, Currencies & Geopolitical Finance", "Corporate Finance, Business & AI Economics"]
-PSYCHOLOGY_CATEGORIES = ["Human Behavior & Social Psychology", "Personality & Identity Psychology", "Intelligence, Brain & Cognitive Psychology", "Habits, Motivation & Behavioral Change", "Emotional Psychology & Relationships", "Mental Wellbeing, Resilience & Self-Development"]
+FINANCE_CATEGORIES = [
+    "Stock Market & Stocks",
+    "Investing & Investment Strategies",
+    "Personal Finance & Money Management",
+    "Saving, Wealth Building & Financial Freedom",
+    "Cryptocurrency & Digital Assets",
+    "Macroeconomics, Banking & Global Financial Systems",
+]
+PSYCHOLOGY_CATEGORIES = [
+    "Human Behavior & Social Psychology",
+    "Personality & Identity Psychology",
+    "Intelligence, Brain & Cognitive Psychology",
+    "Habits, Motivation & Behavioral Change",
+    "Emotional Psychology & Relationships",
+    "Mental Wellbeing, Resilience & Self-Development",
+]
 
 def get_categories(channel_key):
     return FINANCE_CATEGORIES if channel_key == "finance" else PSYCHOLOGY_CATEGORIES
 
-def get_daily_prompt(channel_key, category, uploaded_titles):
+def daily_category(channel_key):
+    # Each channel rotates independently through its own six-category cycle.
+    offset = 0 if channel_key == "finance" else 3
+    return get_categories(channel_key)[(date.today().toordinal() + offset) % 6]
+
+def daily_character(channel_key):
     if channel_key == "finance":
-        character = "Permanent RYAN FINANCE character: minimalist stickman, perfectly circular black outline head, two dot eyes, tiny curved mouth, slim torso, thin line arms and legs; consistent proportions. Clean white/off-white hand-drawn editorial finance visuals. Thumbnail palette dark red, black and white/off-white only."
-        niche = "finance, stocks, macroeconomics, central banks, debt, banking, crises, global economy, business and AI economics"
-    else:
-        character = "Permanent RYAN PSYCHOLOGY character: cute young male cartoon, round face, short thick black messy side-swept fringe, dot eyes, tiny smile, oversized white pullover hoodie with raised hood and two drawstrings, white trousers and rounded white shoes; minimalist black-and-white 2D."
-        niche = "human behavior, personality, cognition, habits, motivation, emotions, relationships and mental wellbeing"
-    titles = "\n".join("- " + x.strip() for x in uploaded_titles.splitlines() if x.strip()) or "No uploaded titles provided."
-    return f"""You are the senior original documentary producer for {CHANNELS[channel_key]}, an English-language faceless YouTube channel about {niche}.\n\nTODAY'S CATEGORY: {category}. Generate exactly 2 distinct high-potential topic candidates in this category, assess search demand and viewer curiosity without inventing live trend statistics, then choose the stronger one. Avoid duplicates of the uploaded titles below.\n\nProduce these 5 steps: (1) one selected topic and accurate angle; (2) complete original voice-over script with hook, narrative and conclusion; (3) visual prompts paired with script segments by information beats, each voice segment at most 150 characters; (4) complete SEO title, description, relevant tags and hashtags; (5) one detailed 16:9 thumbnail image prompt. Apply this character/style rule: {character}\n\nDo not fabricate facts, numbers, quotations or sources. Flag claims needing verification. Do not promise virality or copy competitors.\n\nUPLOADED TITLES — AVOID REPEATING: \n{titles}"""
+        return (
+            "Permanent RYAN FINANCE character: minimalist stickman with a perfectly circular "
+            "black-outline head, two small black dot eyes, tiny curved mouth, slim torso, thin "
+            "line arms and legs, and simple hands/feet. Keep identical proportions and line weight. "
+            "Clean white/off-white hand-drawn editorial finance explainer; black line art; use "
+            "dark red, muted green, blue or yellow only when meaningful. Thumbnail palette: "
+            "dark red, black and white/off-white only."
+        )
+    return (
+        "Permanent RYAN PSYCHOLOGY character: minimalist round-headed stickman with two dot eyes, "
+        "tiny curved mouth, slim body, thin line arms and legs, simple hands and feet; no hair, "
+        "ears, eyebrows, beard, nose, hoodie, clothing or accessories. Keep the design consistent. "
+        "White/off-white background, black line art, restrained muted blue, coral, yellow and green; "
+        "human-centered situations and metaphors, fewer charts and less text."
+    )
+
+def daily_titles_text(uploaded_titles):
+    titles = [x.strip() for x in (uploaded_titles or "").splitlines() if x.strip()]
+    return "\n".join("- " + x for x in titles) if titles else "No uploaded titles supplied."
+
+def daily_stage_prompt(channel_key, form, stage, category, uploaded_titles, topic="", source=""):
+    channel = CHANNELS[channel_key]
+    character = daily_character(channel_key)
+    titles = daily_titles_text(uploaded_titles)
+    is_finance = channel_key == "finance"
+    is_short = form == "Short Form"
+    context = (
+        f"CHANNEL: {channel}\nFORMAT: {form}\nTODAY'S CATEGORY: {category}\n"
+        f"PERMANENT CHARACTER / VISUAL IDENTITY: {character}\n"
+        f"ALREADY UPLOADED TITLES — avoid exact and semantic duplicates:\n{titles}\n"
+    )
+    if stage == "Topic Finder":
+        return f"""You are the original-topic research strategist for {channel}, an English-language faceless YouTube documentary channel.
+{context}
+Find exactly TWO distinct candidate topics, both strictly inside today's category. Research the subject carefully using reliable current sources where available. Evaluate each candidate for audience curiosity, search intent, originality, evidence quality, SEO potential and format suitability. Do not invent search-volume or trend statistics, and do not promise virality. Avoid the uploaded titles and close semantic duplicates. Do not copy competitors.
+For each candidate provide: a clear topic/title, specific documentary angle, why viewers may care, key questions the video should answer, and credible sources or source types to verify. End by clearly recommending ONE strongest candidate. Do not write the script yet.
+{ "Short-form suitability: one focused idea deliverable in approximately 30–60 seconds." if is_short else "Long-form suitability: a substantial, coherent documentary with enough verified material to sustain a detailed narrative." }"""
+    if stage == "Script":
+        if is_finance and not is_short:
+            length_rule = "Write 2,000–2,500 words."
+            style = "Create a deeply researched finance documentary with a compelling hook, clear narrative progression, accurate context and a strong conclusion. Use primary sources and reputable financial journalism where possible. No fabricated numbers, quotations or unsupported claims. Output one continuous voice-over script without headings."
+        elif not is_finance and is_short:
+            length_rule = "Write 110–150 words for a 30–60 second Short."
+            style = "Build around one central psychological idea, a specific hook and natural narration. Prefer peer-reviewed studies, reviews or meta-analyses and authoritative sources such as APA, APS, NIH, NIMH, WHO and universities. Avoid pseudoscience, diagnosis and unsupported mental-health or treatment claims. Output one continuous English paragraph with no title, headings, citations or research notes."
+        elif is_finance and is_short:
+            length_rule = "Write a concise 30–60 second Short script focused on one clear idea."
+            style = "Use a strong opening, clear explanation and memorable close. Keep every financial claim accurate and verifiable; do not invent numbers, quotes or sources. Output one continuous voice-over paragraph."
+        else:
+            length_rule = "Write a complete, substantial long-form documentary script appropriate to the selected topic; do not pad it with filler."
+            style = "Use a compelling hook, a coherent evidence-led narrative and a satisfying conclusion. Prefer peer-reviewed research and authoritative sources for psychology claims. Explain uncertainty, avoid pseudoscience, diagnosis and unsupported treatment claims. Output the complete narration as continuous prose without production headings."
+        return f"""You are the senior original scriptwriter for {channel}.
+{context}
+SELECTED TOPIC: {topic}
+Use the selected topic and the research direction below:
+{source}
+{length_rule}
+{style}
+Write in natural, engaging English for a faceless YouTube audience. Do not copy competitor scripts. Do not fabricate facts, statistics, studies or quotations. Flag nothing as fact unless it can be verified; where evidence is uncertain, communicate that uncertainty. Return only the finished script."""
+    if stage == "Visual Script":
+        return f"""You are the master visual director and storyboard artist for {channel}.
+{context}
+SELECTED TOPIC: {topic}
+Convert the COMPLETE supplied voice-over into a scene-by-scene visual plan. Preserve every original spoken word exactly once and in the same order; do not rewrite, omit, add or paraphrase voice-over words. Split at natural information beats, not merely sentence punctuation or fixed timers. Pair every segment using exactly:
+Voice Script : [exact words from the voice-over]
+Visual Prompt : [detailed, self-contained image-generation prompt]
+Each visual prompt must independently describe the composition, action, setting, expression, objects and visual metaphor, and repeat the full permanent character description whenever the character appears. { "Use vertical 9:16, 1080×1920 composition suitable for Shorts, with quick visual changes and simple readable scenes." if is_short else "Use widescreen 16:9 composition suitable for long-form video; vary visual scale and composition while maintaining continuity." }
+Keep visuals clean, coherent and relevant. Do not invent data, labels, charts or numbers absent from the script. Avoid photorealism, 3D, anime/Pixar, clutter and generic cinematic imagery. Psychology visuals should prioritize relatable human situations and metaphors; finance visuals may use simple charts, maps, arrows, documents and diagrams.
+VOICE-OVER SCRIPT — preserve verbatim:
+{source}"""
+    if stage == "Video SEO":
+        if is_finance:
+            seo_rules = (
+                "Create one accurate, compelling title; for long-form aim for 60–70 characters and use words/spaces only, no punctuation. "
+                "Write a useful description with a clear overview, learning points, one subscribe CTA, truthful production credit, educational/investing-risk disclaimer and 5–6 relevant hashtags. "
+                "Tags must be comma-separated and exactly 500 characters including commas and spaces."
+            )
+        elif is_short:
+            seo_rules = (
+                "Title must be exactly 35–40 characters, words and spaces only, no punctuation. "
+                "Description must be exactly 500 characters including spaces, punctuation, line breaks and hashtags. "
+                "Tags must be exactly 500 characters including commas and spaces."
+            )
+        else:
+            seo_rules = (
+                "Create one accurate, compelling title of 60–70 characters with words/spaces only and no punctuation. "
+                "Write a useful description with overview, learning points, one subscribe CTA, truthful production credit, educational-only / not professional mental-health advice disclaimer and 5–6 relevant hashtags. "
+                "Tags must be comma-separated and exactly 500 characters including commas and spaces."
+            )
+        return f"""You are the senior YouTube SEO and video-packaging strategist for {channel}.
+{context}
+SELECTED TOPIC: {topic}
+Use the script and visual plan below to understand the actual content:
+{source}
+Research relevant viewer search intent, topic keywords and competitor positioning where possible. Prioritize relevance and clarity; do not invent keyword volumes, trends or performance data. Do not keyword-stuff, mislead viewers or copy competitor wording.
+{seo_rules}
+Return only:
+TITLE:
+DESCRIPTION:
+TAGS:
+Check all stated character limits before responding."""
+    if stage == "Thumbnail Text Options":
+        return f"""You are the thumbnail concept strategist for {channel}.
+{context}
+VIDEO TOPIC: {topic}
+Generate exactly 10 distinct thumbnail text options. Every option must be ALL CAPS and contain 3–7 words. Make them emotionally clear, curiosity-driven and faithful to the video; no misleading clickbait. Do not generate the image prompt yet. Return only a numbered list of 10 options."""
+    if stage == "Thumbnail Image Prompt":
+        return f"""You are the professional YouTube thumbnail art director for {channel}.
+{context}
+VIDEO TOPIC: {topic}
+USER-SELECTED THUMBNAIL TEXT: {source}
+Create ONE detailed image-generation prompt for a 16:9, 1280×720 YouTube thumbnail. Use a strong focal subject, clear visual hierarchy, high contrast and uncluttered composition. Include the permanent channel character and maintain its exact design.
+{ "Use only dark red, black and white/off-white; minimalist hand-drawn editorial finance illustration. No photorealism, 3D, anime/Pixar, neon, clutter or tiny text." if is_finance else "Use white/off-white with restrained muted blue, coral, yellow and green; one relatable psychological metaphor, human-centered composition, minimalist 2D line art. No photorealism, 3D, anime/Pixar, clutter or diagnostic stereotypes." }
+Include the selected thumbnail text exactly as supplied, with correct spelling and highly readable typography. Return only the final image prompt."""
+    return ""
+
+def daily_generate_stage(channel_key, form, stage, category, uploaded, topic="", source=""):
+    prompt = daily_stage_prompt(channel_key, form, stage, category, uploaded, topic, source)
+    if not GEMINI_API_KEY:
+        st.error("Gemini API key is not configured in Streamlit Secrets.")
+        return None
+    try:
+        response = requests.post(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+            params={"key": GEMINI_API_KEY},
+            json={"contents": [{"parts": [{"text": prompt}]}]},
+            timeout=180,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        return payload["candidates"][0]["content"]["parts"][0]["text"]
+    except Exception as exc:
+        st.error(f"{stage} generation failed: {exc}")
+        return None
 
 def render_prompt_library(channel_key):
-    categories = get_categories(channel_key)
     st.subheader(CHANNELS[channel_key])
-    st.markdown("**Topic Finder — exactly 12 topics**")
-    st.code(f"Find exactly 12 original, search-focused documentary topics for {CHANNELS[channel_key]}: 6 categories × 2 topics each. Categories: {', '.join(categories)}. Prioritize current relevance, search demand and viewer curiosity. Do not invent trend data or guarantee virality. Do not repeat uploaded titles. Output with no category headings and include a paste area for existing titles.", language="text")
-    st.markdown("**Daily 5-step production prompt**")
-    st.code(get_daily_prompt(channel_key, get_categories(channel_key)[date.today().toordinal() % 6], ""), language="text")
+    st.markdown("**Daily category rotation**")
+    st.write(" → ".join(get_categories(channel_key)))
+    st.markdown("**Workflow**")
+    st.write("Topic Finder (2 candidates) → choose 1 topic → Script → Visual Script → Video SEO → Thumbnail (Long Form only).")
+    st.caption("The same daily category is used by Long Form and Short Form for this channel; each format develops its own topic.")
 
 def daily_video_system():
     st.header("Daily Channel Video System")
-    st.caption("One category per day, rotating through six categories; then the cycle repeats.")
+    st.caption("Each channel rotates through its own six categories. Long Form and Short Form share that channel's category but use separate topics and saved outputs.")
     tabs = st.tabs(["💰 RYAN FINANCE", "🧠 RYAN PSYCHOLOGY"])
     for key, tab in zip(["finance", "psychology"], tabs):
         with tab:
-            category = get_categories(key)[date.today().toordinal() % 6]
+            category = daily_category(key)
             st.subheader(CHANNELS[key])
-            st.write(f"Today's category: **{category}**")
-            uploaded = st.text_area("Paste already-uploaded titles (one per line) to avoid duplicates", key=f"uploaded_titles_{key}", height=120)
-            prompt = get_daily_prompt(key, category, uploaded)
-            st.text_area("Complete production prompt", value=prompt, key=f"production_prompt_{key}", height=380)
-            if GEMINI_API_KEY:
-                if st.button(f"GENERATE 5-STEP PACKAGE — {CHANNELS[key]}", key=f"generate_daily_{key}", type="primary"):
-                    try:
-                        with st.spinner("Generating today's production package..."):
-                            r = requests.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", params={"key": GEMINI_API_KEY}, json={"contents": [{"parts": [{"text": prompt}]}]}, timeout=120)
-                            r.raise_for_status()
-                            st.session_state.daily_outputs[key] = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                    except Exception as exc:
-                        st.error(f"Generation failed: {exc}")
-                if st.session_state.daily_outputs.get(key):
-                    st.markdown(st.session_state.daily_outputs[key])
-            else:
-                st.info("Gemini key is optional. Copy this prompt and use it with your preferred AI tool.")
+            st.markdown(f"**Today's category:** {category}")
+            uploaded = st.text_area(
+                "Paste already-uploaded titles (one per line) to avoid duplicates",
+                key=f"daily_uploaded_{key}",
+                height=110,
+            )
+            formats = st.tabs(["Long Form", "Short Form"])
+            for form, form_tab in zip(["Long Form", "Short Form"], formats):
+                with form_tab:
+                    state_key = f"{key}_{form.lower().replace(' ', '_')}"
+                    if "daily_outputs" not in st.session_state:
+                        st.session_state.daily_outputs = {}
+                    saved = st.session_state.daily_outputs.setdefault(state_key, {})
+                    st.caption(f"Today's category for both formats: {category}")
+                    st.markdown("**Step 1 — Topic research**")
+                    if st.button(f"Find 2 topic candidates — {form}", key=f"topic_{state_key}", type="primary"):
+                        result = daily_generate_stage(key, form, "Topic Finder", category, uploaded)
+                        if result:
+                            saved["topic_candidates"] = result
+                    if saved.get("topic_candidates"):
+                        st.text_area("Two researched topic candidates and recommendation", value=saved["topic_candidates"], key=f"topic_candidates_view_{state_key}", height=220, disabled=True)
+                    st.markdown("**Step 2 — Select one final topic**")
+                    selected_topic = st.text_input(
+                        "Enter the one topic to produce in this format",
+                        value=saved.get("selected_topic", ""),
+                        key=f"selected_topic_{state_key}",
+                        placeholder="Paste the recommended topic or your chosen alternative",
+                    )
+                    if st.button(f"Save selected topic — {form}", key=f"save_topic_{state_key}"):
+                        saved["selected_topic"] = selected_topic.strip()
+                        if not saved["selected_topic"]:
+                            st.warning("Pehle final topic enter karo.")
+                        else:
+                            st.success("Final topic saved. Ab Script generate karo.")
+                    topic_value = saved.get("selected_topic", "")
+                    st.markdown("**Step 3 — Generate each production stage separately**")
+                    if not topic_value:
+                        st.info("Topic Finder run karo aur phir final topic save karo.")
+                    else:
+                        script_key = f"script_{state_key}"
+                        if st.button(f"Generate Script — {form}", key=f"script_btn_{state_key}"):
+                            out = daily_generate_stage(key, form, "Script", category, uploaded, topic_value, saved.get("topic_candidates", ""))
+                            if out:
+                                saved[script_key] = out
+                        if saved.get(script_key):
+                            saved[script_key] = st.text_area("Script (editable draft)", value=saved[script_key], key=f"script_edit_{state_key}", height=300)
+                            if st.button(f"Generate Visual Script — {form}", key=f"visual_btn_{state_key}"):
+                                out = daily_generate_stage(key, form, "Visual Script", category, uploaded, topic_value, saved[script_key])
+                                if out:
+                                    saved[f"visual_{state_key}"] = out
+                        if saved.get(f"visual_{state_key}"):
+                            saved[f"visual_{state_key}"] = st.text_area("Visual Script (editable draft)", value=saved[f"visual_{state_key}"], key=f"visual_edit_{state_key}", height=320)
+                            if st.button(f"Generate Video SEO — {form}", key=f"seo_btn_{state_key}"):
+                                out = daily_generate_stage(key, form, "Video SEO", category, uploaded, topic_value, saved[f"script_{state_key}"] + "\n\nVISUAL PLAN:\n" + saved[f"visual_{state_key}"])
+                                if out:
+                                    saved[f"seo_{state_key}"] = out
+                        if saved.get(f"seo_{state_key}"):
+                            saved[f"seo_{state_key}"] = st.text_area("Video SEO package (editable draft)", value=saved[f"seo_{state_key}"], key=f"seo_edit_{state_key}", height=260)
+                        if form == "Long Form":
+                            st.markdown("**Step 4 — Thumbnail (Long Form only)**")
+                            if st.button("Generate 10 thumbnail text options", key=f"thumb_text_btn_{state_key}"):
+                                out = daily_generate_stage(key, form, "Thumbnail Text Options", category, uploaded, topic_value, saved.get(script_key, ""))
+                                if out:
+                                    saved[f"thumb_options_{state_key}"] = out
+                            if saved.get(f"thumb_options_{state_key}"):
+                                saved[f"thumb_options_{state_key}"] = st.text_area("10 thumbnail text options", value=saved[f"thumb_options_{state_key}"], key=f"thumb_options_edit_{state_key}", height=220)
+                                chosen_text = st.text_input("Enter your chosen thumbnail text", value=saved.get(f"thumb_choice_{state_key}", ""), key=f"thumb_choice_input_{state_key}")
+                                if st.button("Generate final thumbnail image prompt", key=f"thumb_prompt_btn_{state_key}"):
+                                    saved[f"thumb_choice_{state_key}"] = chosen_text.strip()
+                                    if saved[f"thumb_choice_{state_key}"]:
+                                        out = daily_generate_stage(key, form, "Thumbnail Image Prompt", category, uploaded, topic_value, saved[f"thumb_choice_{state_key}"])
+                                        if out:
+                                            saved[f"thumb_prompt_{state_key}"] = out
+                                    else:
+                                        st.warning("Pehle 10 options mein se ek text choose karo.")
+                                if saved.get(f"thumb_prompt_{state_key}"):
+                                    st.text_area("Final thumbnail image prompt", value=saved[f"thumb_prompt_{state_key}"], key=f"thumb_prompt_view_{state_key}", height=220)
+                    st.caption("Ye drafts hain. App YouTube par title, description, tags ya thumbnail automatically update nahi karegi.")
 
-
-# --------------------------------------------------
 # FINAL SEVEN-SECTION MENU
 # --------------------------------------------------
 st.sidebar.title("MAIN MENU")
